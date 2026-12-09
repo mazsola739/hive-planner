@@ -33,8 +33,8 @@ html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
 #info input { width: 100%; margin-top: 2px; }
 #info .btns { margin-top: 8px; }
 #panel h2 { margin: 0 0 8px; font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
-#panel section { padding: 10px 16px; border-bottom: 1px solid var(--line); }
-#panel section.grow { flex: 1; min-height: 160px; }
+#panel section { padding: 10px 16px; border-bottom: 1px solid var(--line); flex-shrink: 0; }
+#panel section.grow { flex: 1 0 auto; min-height: 160px; }
 .support { margin: 0; padding: 8px 16px 12px; text-align: center; }
 .support a { color: var(--muted); text-decoration: none; }
 .support a:hover, .support a:focus-visible { color: var(--accent); text-decoration: underline; }
@@ -102,3 +102,12 @@ body:not(.edit) .edit-only { display: none !important; }
   #stage { order: -1; height: 62vh; }
   #panel { border-right: none; overflow: visible; }
 }
+
+/* Elnevezett mentések */
+.save-new { display: flex; gap: 6px; margin: 6px 0; }
+.save-new input { flex: 1; min-width: 0; }
+#saves { list-style: none; margin: 0; padding: 0; max-height: 220px; overflow-y: auto; }
+#saves li { display: flex; align-items: center; gap: 6px; padding: 5px 0; border-top: 1px solid var(--line); font-size: 13px; }
+#saves li .meta { flex: 1; min-width: 0; }
+#saves li .meta b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#saves li button { padding: 3px 8px; font-size: 12px; }

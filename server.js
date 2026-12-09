@@ -11,6 +11,7 @@ const { execFile } = require('child_process')
 const ROOT = __dirname
 const PORT = Number(process.env.PORT) || 5620
 const MAP_FILE = path.join(ROOT, 'data', 'map.json')
+const SAVES_DIR = path.join(ROOT, 'data', 'saves')
 
 const TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -79,6 +80,38 @@ const server = http.createServer(async (req, res) => {
       const push = await git(['push'])
       log.push(push.out)
       return send(res, push.ok ? 200 : 500, { ok: push.ok, log })
+    }
+
+    // Elnevezett mentések (csak a saját gépen, a data/saves mappában)
+    if (url.pathname === '/api/saves' && req.method === 'GET') {
+      if (!fs.existsSync(SAVES_DIR)) return send(res, 200, [])
+      const list = fs.readdirSync(SAVES_DIR).filter((f) => f.endsWith('.json')).map((f) => {
+        try {
+          const s = JSON.parse(fs.readFileSync(path.join(SAVES_DIR, f), 'utf8'))
+          return {
+            id: f.slice(0, -5), name: s.name, created: s.created,
+            players: (s.state.players || []).filter((p) => p.x != null).length,
+            structures: (s.state.structures || []).length,
+          }
+        } catch { return null }
+      }).filter(Boolean).sort((a, b) => String(b.created).localeCompare(String(a.created)))
+      return send(res, 200, list)
+    }
+    if (url.pathname === '/api/saves' && req.method === 'POST') {
+      const state = JSON.parse(await readBody(req))
+      const name = (url.searchParams.get('name') || '').trim().slice(0, 80)
+      const created = new Date().toISOString()
+      const id = created.replace(/[:.]/g, '-') + '-' + Math.random().toString(36).slice(2, 6)
+      fs.mkdirSync(SAVES_DIR, { recursive: true })
+      fs.writeFileSync(path.join(SAVES_DIR, id + '.json'), JSON.stringify({ name, created, state }, null, 1) + '\n')
+      return send(res, 200, { ok: true, id })
+    }
+    const sm = url.pathname.match(/^\/api\/saves\/([\w-]+)$/)
+    if (sm) {
+      const file = path.join(SAVES_DIR, sm[1] + '.json')
+      if (!fs.existsSync(file)) return send(res, 404, { ok: false, error: 'not found' })
+      if (req.method === 'GET') return send(res, 200, JSON.parse(fs.readFileSync(file, 'utf8')).state)
+      if (req.method === 'DELETE') { fs.unlinkSync(file); return send(res, 200, { ok: true }) }
     }
 
     // Statikus fájlok

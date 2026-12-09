@@ -850,6 +850,65 @@ $('#importFile').addEventListener('change', async (e) => {
   e.target.value = ''
 })
 
+// ---------- Elnevezett mentések ----------
+let saves = []
+async function loadSaves() {
+  try {
+    const r = await fetch('api/saves', { cache: 'no-store' })
+    saves = r.ok ? await r.json() : []
+  } catch { saves = [] }
+  renderSaves()
+}
+function renderSaves() {
+  const ul = $('#saves')
+  if (!saves.length) { ul.innerHTML = `<li class="muted">${esc(t('noSaves'))}</li>`; return }
+  ul.innerHTML = saves.map((s) => `
+    <li>
+      <span class="meta"><b title="${esc(s.name || t('unnamed'))}">${esc(s.name || t('unnamed'))}</b>
+        <span class="muted small">${esc(new Date(s.created).toLocaleString(locale(), { dateStyle: 'short', timeStyle: 'short' }))} · ${esc(t('saveCounts', { p: s.players, s: s.structures }))}</span></span>
+      <button data-load="${esc(s.id)}">${esc(t('restore'))}</button>
+      <button data-del="${esc(s.id)}" class="danger" title="${esc(t('remove'))}">✕</button>
+    </li>`).join('')
+}
+$('#saveSnapshot').onclick = async () => {
+  const name = $('#saveName').value.trim()
+  try {
+    const r = await fetch('api/saves?name=' + encodeURIComponent(name), { method: 'POST', body: JSON.stringify(S) })
+    if (!r.ok) throw new Error((await r.json()).error || r.status)
+    $('#saveName').value = ''
+    toast(t('snapshotSaved', { n: name || t('unnamed') }))
+    loadSaves()
+  } catch (err) { toast(t('saveFail', { e: err.message })) }
+}
+$('#saveName').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('#saveSnapshot').click() })
+$('#saves').addEventListener('click', async (e) => {
+  const b = e.target.closest('button')
+  if (!b) return
+  const id = b.dataset.load || b.dataset.del
+  const s = saves.find((x) => x.id === id)
+  if (!s) return
+  const n = s.name || t('unnamed')
+  try {
+    if (b.dataset.load) {
+      if (!confirm(t('restoreConfirm', { n }))) return
+      const r = await fetch('api/saves/' + encodeURIComponent(id), { cache: 'no-store' })
+      if (!r.ok) throw new Error(r.status)
+      const data = normalize(await r.json())
+      pushUndo()
+      S = data
+      selectedId = null
+      syncSettingsInputs()
+      changed()
+      fitView()
+      toast(t('restored', { n }))
+    } else {
+      if (!confirm(t('deleteSaveConfirm', { n }))) return
+      await fetch('api/saves/' + encodeURIComponent(id), { method: 'DELETE' })
+      loadSaves()
+    }
+  } catch (err) { toast(t('badFile', { e: err.message })) }
+})
+
 function download(blob, name) {
   const a = document.createElement('a')
   a.href = URL.createObjectURL(blob)
@@ -931,6 +990,7 @@ function setupLang() {
     localStorage.setItem('hive-lang', LANG)
     applyI18n()
     showViewNote()
+    if (EDIT) renderSaves()
     if (S) { recompute(); renderPanel(); runSearch(false); render() }
   })
   applyI18n()
@@ -970,6 +1030,7 @@ async function init() {
   recompute()
   renderPanel()
   fitView()
+  if (EDIT) loadSaves()
 
   // ?p=Név a linkben: rögtön megkeresi a játékost
   const p = new URLSearchParams(location.search).get('p')
