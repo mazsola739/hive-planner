@@ -73,7 +73,7 @@ const server = http.createServer(async (req, res) => {
       const add = await git(['add', 'data/map.json'])
       log.push(add.out)
       if (!add.ok) return send(res, 500, { ok: false, log })
-      const commit = await git(['commit', '-m', 'Térkép frissítése ' + new Date().toISOString().slice(0, 16).replace('T', ' ')])
+      const commit = await git(['commit', '-m', 'Térkép frissítése ' + new Date().toLocaleString('hu-HU', { dateStyle: 'short', timeStyle: 'short' })])
       log.push(commit.out)
       if (!commit.ok && !/nothing to commit|nincs mit/i.test(commit.out)) return send(res, 500, { ok: false, log })
       const push = await git(['push'])
