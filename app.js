@@ -11,16 +11,17 @@ const $$ = (s) => [...document.querySelectorAll(s)]
 // footprint: hány hex sugarú (0 = 1 hex, 1 = 7 hex, 2 = 19 hex)
 // territory: mekkora területet tesz szabaddá (csak HQ és tower)
 // inside: csak a lefedett területen belül állhat
+// label / short: fordítási kulcsok (i18n.js)
 const TYPES = {
-  hq: { label: 'HQ', short: 'HQ', color: '#e8b84a', source: true, single: true, footprint: 2, territory: 12 },
-  tower: { label: 'Alliance tower', short: 'Tower', color: '#b49be8', source: true, footprint: 0, territory: 6 },
-  drop: { label: 'Drop point', short: 'DP', color: '#5bb7dc', inside: true, footprint: 1, territory: 0 },
-  statue: { label: 'Szobor', short: 'Szobor', color: '#f0a6c8', inside: true, single: true, footprint: 1, territory: 0 },
-  mine: { label: 'Alliance bánya', short: 'Bánya', color: '#d9853b', inside: true, single: true, footprint: 2, territory: 0 },
+  hq: { label: 'hq', short: 'hq', color: '#e8b84a', source: true, single: true, footprint: 2, territory: 12 },
+  tower: { label: 'tower', short: 'towerShort', color: '#b49be8', source: true, footprint: 0, territory: 6 },
+  drop: { label: 'drop', short: 'dropShort', color: '#5bb7dc', inside: true, footprint: 1, territory: 0 },
+  statue: { label: 'statue', short: 'statue', color: '#f0a6c8', inside: true, single: true, footprint: 1, territory: 0 },
+  mine: { label: 'mine', short: 'mineShort', color: '#d9853b', inside: true, single: true, footprint: 2, territory: 0 },
 }
 const OBSTACLES = {
-  terrain: { label: 'Terep', color: '#6e5e48' },
-  resmine: { label: 'Bánya (akadály)', color: '#8e97a3' },
+  terrain: { label: 'terrain', color: '#6e5e48' },
+  resmine: { label: 'resmine', color: '#8e97a3' },
 }
 const CITY_COLOR = '#8fd46e'
 const INVALID_COLOR = '#e0564f'
@@ -96,9 +97,9 @@ function itemLabel(it) {
   if (!it.type) return it.name
   if (it.type === 'drop' || it.type === 'tower') {
     const same = S.structures.filter((s) => s.type === it.type)
-    return TYPES[it.type].short + ' ' + (same.indexOf(it) + 1)
+    return t(TYPES[it.type].short) + ' ' + (same.indexOf(it) + 1)
   }
-  return TYPES[it.type].short
+  return t(TYPES[it.type].short)
 }
 const itemColor = (it) => (it.type ? TYPES[it.type].color : CITY_COLOR)
 const allItems = () => [...S.structures, ...S.players.filter(isPlaced)]
@@ -125,7 +126,7 @@ function recompute() {
       return true
     })
   }
-  for (const t of pending) bad(t, 'Nincs lefedett területen (a HQ vagy egy másik tower területén kell állnia)')
+  for (const tw of pending) bad(tw, t('errTower'))
 
   for (const it of allItems()) {
     const hexes = disc(it.x, it.y, fpRadius(it))
@@ -133,12 +134,12 @@ function recompute() {
     const mustInside = !it.type || TYPES[it.type].inside
     for (const [x, y] of hexes) {
       const k = key(x, y)
-      if (!inB(x, y)) { bad(it, 'Kilóg a térképről'); continue }
-      if (S.obstacles[k]) bad(it, 'Akadályon áll (' + OBSTACLES[S.obstacles[k]].label + ')')
+      if (!inB(x, y)) { bad(it, t('errOutMap')); continue }
+      if (S.obstacles[k]) bad(it, t('errObstacle', { o: t(OBSTACLES[S.obstacles[k]].label) }))
       const other = occ.get(k)
-      if (other && other !== it) { bad(it, 'Ütközik: ' + itemLabel(other)); bad(other, 'Ütközik: ' + itemLabel(it)) }
+      if (other && other !== it) { bad(it, t('errCollide', { n: itemLabel(other) })); bad(other, t('errCollide', { n: itemLabel(it) })) }
       occ.set(k, it)
-      if (mustInside && !terr.has(k)) bad(it, 'Kilóg a lefedett területről')
+      if (mustInside && !terr.has(k)) bad(it, t('errOutTerr'))
     }
   }
 
@@ -147,7 +148,7 @@ function recompute() {
     const minD = 2 * st.cityFootprint + 1 + st.cityGap
     for (let i = 0; i < cities.length; i++) for (let j = i + 1; j < cities.length; j++) {
       const a = cities[i], b = cities[j]
-      if (hexDist(a.x, a.y, b.x, b.y) < minD) { bad(a, 'Túl közel: ' + b.name); bad(b, 'Túl közel: ' + a.name) }
+      if (hexDist(a.x, a.y, b.x, b.y) < minD) { bad(a, t('errTooClose', { n: b.name })); bad(b, t('errTooClose', { n: a.name })) }
     }
   }
   D = { terr, invalid, fp, occ }
@@ -164,7 +165,7 @@ function isLattice(q, r, f) {
 
 function autoArrange(withDrops) {
   const hq = S.structures.find((s) => s.type === 'hq')
-  if (!hq) return toast('Előbb tedd le a HQ-t.')
+  if (!hq) return toast(t('needHq'))
   pushUndo()
   if (withDrops) S.structures = S.structures.filter((s) => s.type !== 'drop')
   for (const p of S.players) p.x = p.y = null
@@ -221,8 +222,8 @@ function autoArrange(withDrops) {
   })
   changed()
   const left = order.length - pi
-  let msg = `Elhelyezve: ${pi}/${order.length} játékos` + (nDrops ? `, ${drops}/${nDrops} drop point` : '')
-  if (left > 0 || drops < nDrops) msg += '\nNem fért el minden. Tegyél le még towert, vagy csökkentsd a drop pointok számát.'
+  let msg = t('placedSummary', { p: pi, n: order.length }) + (nDrops ? t('placedDrops', { d: drops, n: nDrops }) : '')
+  if (left > 0 || drops < nDrops) msg += '\n' + t('notFit')
   toast(msg)
 }
 
@@ -232,7 +233,7 @@ function pushUndo() {
   if (undoStack.length > 150) undoStack.shift()
 }
 function undo() {
-  if (!undoStack.length) return toast('Nincs mit visszavonni.')
+  if (!undoStack.length) return toast(t('noUndo'))
   S = JSON.parse(undoStack.pop())
   syncSettingsInputs()
   changed()
@@ -246,9 +247,8 @@ function placeAt(t, x, y) {
   if (t === 'city') {
     let p = S.players.find((p) => p.id === selectedId && !isPlaced(p)) || S.players.find((p) => !isPlaced(p))
     if (!p) {
-      const name = prompt('Nincs több elhelyezetlen játékos. Új játékos neve:')
-      if (!name || !name.trim()) return null
-      p = { id: uid(), name: name.trim(), power: 0, x: null, y: null }
+      // Nincs elhelyezetlen játékos: újat hozunk létre, a nevét a felugró dobozban lehet átírni.
+      p = { id: uid(), name: t('newPlayer', { n: S.players.length + 1 }), power: 0, x: null, y: null }
       S.players.push(p)
     }
     p.x = x; p.y = y
@@ -460,8 +460,9 @@ canvas.addEventListener('pointerdown', (e) => {
   pointers.set(e.pointerId, { x: e.offsetX, y: e.offsetY })
   if (pointers.size === 2) {
     const [a, b] = [...pointers.values()]
-    if (drag && drag.mode === 'item') { /* húzás közben második ujj: hagyjuk */ }
+    if (drag?.mode === 'item' || drag?.mode === 'paint') changed() // a már megkezdett húzás/festés mentése
     drag = { mode: 'pinch', d0: Math.hypot(a.x - b.x, a.y - b.y), z0: cam.z }
+    down = null
     return
   }
   if (pointers.size > 2) return
@@ -493,9 +494,6 @@ canvas.addEventListener('pointerdown', (e) => {
   } else {
     pushUndo()
     const item = placeAt(tool, hx, hy)
-    pointers.delete(e.pointerId) // a prompt miatt elveszhet a felengedés
-    if (!item) { undoStack.pop(); return }
-    pointers.set(e.pointerId, { x: e.offsetX, y: e.offsetY })
     selectedId = item.id
     drag = { mode: 'item', item, dq: 0, dr: 0, start: null }
     changed()
@@ -533,7 +531,12 @@ canvas.addEventListener('pointermove', (e) => {
 function endPointer(e) {
   pointers.delete(e.pointerId)
   canvas.classList.remove('dragging')
-  if (drag?.mode === 'pinch') { if (pointers.size === 0) drag = null; return }
+  if (drag?.mode === 'pinch') {
+    // ha egy ujj marad, azzal tovább lehet húzni a térképet
+    const rest = [...pointers.values()][0]
+    drag = rest ? { mode: 'pan', sx: rest.x, sy: rest.y, cx: cam.x, cy: cam.y } : null
+    return
+  }
   if (drag?.mode === 'item') {
     if (drag.start && drag.start === key(drag.item.x, drag.item.y)) undoStack.pop() // nem mozdult
     else changed()
@@ -549,13 +552,6 @@ function endPointer(e) {
 canvas.addEventListener('pointerup', endPointer)
 canvas.addEventListener('pointercancel', endPointer)
 canvas.addEventListener('pointerleave', () => { hover = null; render() })
-
-canvas.addEventListener('dblclick', (e) => {
-  if (!EDIT) return
-  const [hx, hy] = screenToHex(e.offsetX, e.offsetY)
-  const it = D.occ.get(key(hx, hy))
-  if (it && !it.type) editPlayer(it)
-})
 
 canvas.addEventListener('wheel', (e) => {
   e.preventDefault()
@@ -578,6 +574,7 @@ function fmtPower(n) {
   if (!n) return ''
   if (n >= 1e9) return (n / 1e9).toFixed(1).replace(/\.0$/, '') + 'B'
   if (n >= 1e6) return (n / 1e6).toFixed(1).replace(/\.0$/, '') + 'M'
+  if (n >= 999500) return '1M'
   if (n >= 1e3) return (n / 1e3).toFixed(0) + 'K'
   return String(n)
 }
@@ -593,57 +590,71 @@ function parsePower(s) {
 function renderPanel() {
   $('#title').textContent = S.title ? `${S.title} · Hive Planner` : 'Hive Planner'
   document.title = $('#title').textContent
-  $('#subtitle').textContent = S.updated ? 'Frissítve: ' + new Date(S.updated).toLocaleString('hu-HU') : ''
+  $('#subtitle').textContent = S.updated ? t('updated', { t: new Date(S.updated).toLocaleString(locale()) }) : ''
 
   const placed = S.players.filter(isPlaced).length
   const invalidCount = D.invalid.size
-  const count = (t) => S.structures.filter((s) => s.type === t).length
+  const count = (type) => S.structures.filter((s) => s.type === type).length
   $('#stats').innerHTML = `
-    <div><span>Lefedett terület</span><b>${D.terr.size} hex</b></div>
-    <div><span>Elhelyezett játékosok</span><b>${placed} / ${S.players.length}</b></div>
-    <div><span>Towerek / drop pointok</span><b>${count('tower')} / ${count('drop')}</b></div>
-    ${EDIT && invalidCount ? `<div style="color:#ff8b82"><span>Hibás elhelyezés</span><b>${invalidCount}</b></div>` : ''}`
+    <div><span>${esc(t('statTerr'))}</span><b>${D.terr.size} ${esc(t('hex'))}</b></div>
+    <div><span>${esc(t('statPlaced'))}</span><b>${placed} / ${S.players.length}</b></div>
+    <div><span>${esc(t('statTowers'))}</span><b>${count('tower')} / ${count('drop')}</b></div>
+    ${EDIT && invalidCount ? `<div style="color:#ff8b82"><span>${esc(t('statInvalid'))}</span><b>${invalidCount}</b></div>` : ''}`
 
   const q = norm($('#search').value.trim())
-  const list = S.players
-    .map((p, i) => ({ p, i }))
-    .filter(({ p }) => !q || norm(p.name).includes(q))
+  const list = S.players.filter((p) => !q || norm(p.name).includes(q))
   $('#playerCount').textContent = `(${S.players.length})`
-  $('#players').innerHTML = list.map(({ p }) => {
+  $('#players').innerHTML = list.map((p) => {
     const color = !isPlaced(p) ? '#56635a' : D.invalid.has(p.id) ? INVALID_COLOR : CITY_COLOR
-    const xy = isPlaced(p) ? `${p.x}:${p.y}` : 'nincs helye'
+    const xy = isPlaced(p) ? `${p.x}:${p.y}` : esc(t('noPlace'))
     return `<li data-id="${p.id}" class="${p.id === selectedId ? 'selected' : ''}">
       <i class="dot" style="background:${color}"></i>
       <span class="name">${esc(p.name)}</span>
       <span class="pw">${fmtPower(p.power)}</span>
       <span class="xy">${xy}</span>
-      ${EDIT ? '<button class="del" title="Törlés">✕</button>' : ''}
+      ${EDIT ? `<button class="del" title="${esc(t('remove'))}">✕</button>` : ''}
     </li>`
   }).join('')
   renderInfo()
 }
 
+// Felugró doboz a kiválasztott elemről. Szerkesztő módban a city neve és powere itt írható át.
 function renderInfo() {
   const it = selectedId && findItem(selectedId)
   const box = $('#info')
   if (!it || (!it.type && !isPlaced(it))) { box.hidden = true; return }
+  if (box.contains(document.activeElement) && box.dataset.id === it.id) return // ne írjuk felül gépelés közben
   const reason = D.invalid.get(it.id)
   box.hidden = false
-  box.innerHTML = `
-    <b>${esc(itemLabel(it))}</b><br>
-    ${it.type ? esc(TYPES[it.type].label) : 'Player city' + (it.power ? ' · ' + fmtPower(it.power) : '')}<br>
-    <span class="muted">Hely: X ${it.x} · Y ${it.y}</span>
-    ${EDIT && reason ? `<div class="warn">⚠ ${esc(reason)}</div>` : ''}`
-}
-
-function editPlayer(p) {
-  const name = prompt('Játékos neve:', p.name)
-  if (name == null) return
-  const power = prompt('Power (pl. 12.5M):', p.power ? fmtPower(p.power) : '')
-  pushUndo()
-  p.name = name.trim() || p.name
-  if (power != null) p.power = parsePower(power)
-  changed()
+  box.dataset.id = it.id
+  const where = `<span class="muted">${esc(t('location'))}: X ${it.x} · Y ${it.y}</span>`
+  const warn = EDIT && reason ? `<div class="warn">⚠ ${esc(reason)}</div>` : ''
+  if (EDIT && !it.type) {
+    box.innerHTML = `
+      <b>${esc(t('city'))}</b> ${where}
+      <label>${esc(t('name'))}<input id="infoName" value="${esc(it.name)}"></label>
+      <label>${esc(t('power'))}<input id="infoPower" value="${esc(fmtPower(it.power))}" placeholder="12.5M"></label>
+      ${warn}
+      <div class="btns"><button id="infoSave" class="primary">${esc(t('save'))}</button><button id="infoUnplace">${esc(t('unplace'))}</button></div>`
+    const save = () => {
+      const name = $('#infoName').value.trim()
+      const power = parsePower($('#infoPower').value)
+      if ((name && name !== it.name) || power !== it.power) {
+        pushUndo()
+        if (name) it.name = name
+        it.power = power
+        changed()
+      }
+      document.activeElement?.blur()
+      renderInfo()
+    }
+    $('#infoSave').onclick = save
+    box.querySelectorAll('input').forEach((i) => i.addEventListener('keydown', (e) => { if (e.key === 'Enter') save() }))
+    $('#infoUnplace').onclick = () => { pushUndo(); removeItem(it); changed() }
+    return
+  }
+  const sub = it.type ? t(TYPES[it.type].label) : t('city') + (it.power ? ' · ' + fmtPower(it.power) : '')
+  box.innerHTML = `<b>${esc(itemLabel(it))}</b><br>${esc(sub)}<br>${where}${warn}`
 }
 
 $('#players').addEventListener('click', (e) => {
@@ -652,7 +663,7 @@ $('#players').addEventListener('click', (e) => {
   const p = S.players.find((p) => p.id === li.dataset.id)
   if (!p) return
   if (e.target.closest('.del')) {
-    if (!confirm(`Törlöd: ${p.name}?`)) return
+    if (!confirm(t('confirmDelete', { n: p.name }))) return
     pushUndo()
     S.players = S.players.filter((x) => x !== p)
     changed()
@@ -660,14 +671,9 @@ $('#players').addEventListener('click', (e) => {
   }
   selectedId = p.id
   if (isPlaced(p)) focusHex(p.x, p.y)
-  else if (EDIT) { setTool('city'); toast(`Kattints a térképre: ide kerül ${p.name}.`) }
+  else if (EDIT) { setTool('city'); toast(t('clickToPlace', { n: p.name })) }
   renderPanel()
   render()
-})
-$('#players').addEventListener('dblclick', (e) => {
-  const li = e.target.closest('li')
-  const p = li && S.players.find((p) => p.id === li.dataset.id)
-  if (p && EDIT) editPlayer(p)
 })
 
 function runSearch(focus) {
@@ -676,11 +682,11 @@ function runSearch(focus) {
   const matches = S.players.filter((p) => searchIds.has(p.id))
   const res = $('#searchResult')
   if (!q) res.textContent = ''
-  else if (!matches.length) res.textContent = 'Nincs ilyen nevű játékos.'
+  else if (!matches.length) res.textContent = t('searchNone')
   else if (matches.length === 1) {
     const p = matches[0]
-    res.textContent = isPlaced(p) ? `${p.name}: X ${p.x} · Y ${p.y}` : `${p.name}: még nincs helye a térképen.`
-  } else res.textContent = `${matches.length} találat. Enterrel ugrás az elsőre.`
+    res.textContent = isPlaced(p) ? t('searchOne', { n: p.name, x: p.x, y: p.y }) : t('searchUnplaced', { n: p.name })
+  } else res.textContent = t('searchMany', { c: matches.length })
   const first = matches.find(isPlaced)
   if (first && (focus || matches.length === 1)) { selectedId = first.id; focusHex(first.x, first.y) }
   renderPanel()
@@ -689,11 +695,11 @@ function runSearch(focus) {
 $('#search').addEventListener('input', () => runSearch(false))
 $('#search').addEventListener('keydown', (e) => { if (e.key === 'Enter') runSearch(true) })
 
-function setTool(t) {
-  tool = t
-  $$('#tools button').forEach((b) => b.classList.toggle('active', b.dataset.tool === t))
-  canvas.classList.toggle('paint', t !== 'move')
-  $('#brushRow').style.display = t === 'erase' || OBSTACLES[t] ? '' : 'none'
+function setTool(name) {
+  tool = name
+  $$('#tools button').forEach((b) => b.classList.toggle('active', b.dataset.tool === name))
+  canvas.classList.toggle('paint', name !== 'move')
+  $('#brushRow').style.display = name === 'erase' || OBSTACLES[name] ? '' : 'none'
   render()
 }
 $('#tools').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) setTool(b.dataset.tool) })
@@ -702,7 +708,7 @@ $('#zoomIn').onclick = () => zoomAt(canvas.clientWidth / 2, canvas.clientHeight 
 $('#zoomOut').onclick = () => zoomAt(canvas.clientWidth / 2, canvas.clientHeight / 2, 1 / 1.3)
 $('#findHq').onclick = () => {
   const hq = S.structures.find((s) => s.type === 'hq')
-  if (hq) { selectedId = hq.id; focusHex(hq.x, hq.y, 10); renderPanel() } else toast('Még nincs HQ a térképen.')
+  if (hq) { selectedId = hq.id; focusHex(hq.x, hq.y, 10); renderPanel() } else toast(t('noHq'))
 }
 
 $('#autoAll').onclick = () => autoArrange(true)
@@ -727,11 +733,11 @@ $('#bulkApply').onclick = () => {
     next.push(old ? { ...old, name, power } : { id: uid(), name, power, x: null, y: null })
   }
   const removed = S.players.filter((p) => !seen.has(norm(p.name)))
-  if (removed.length && !confirm(`${removed.length} játékos kimarad a listából, ezért törlődik:\n${removed.map((p) => p.name).join(', ')}\n\nFolytatod?`)) return
+  if (removed.length && !confirm(t('bulkRemoved', { c: removed.length, list: removed.map((p) => p.name).join(', ') }))) return
   pushUndo()
   S.players = next
   changed()
-  toast(`Lista frissítve: ${next.length} játékos.`)
+  toast(t('bulkDone', { c: next.length }))
 }
 
 // Beállítások
@@ -753,14 +759,14 @@ numInput($('#dropCount'), (v) => { S.settings.dropCount = v })
 $('#shape').addEventListener('change', (e) => { pushUndo(); S.settings.territoryShape = e.target.value; changed() })
 $('#setTitle').addEventListener('change', (e) => { pushUndo(); S.title = e.target.value.trim(); changed() })
 $('#clearPlacement').onclick = () => {
-  if (!confirm('Minden épületet és várost leveszel a térképről? (Az akadályok és a játékoslista megmarad. Visszavonható.)')) return
+  if (!confirm(t('confirmClear'))) return
   pushUndo()
   S.structures = []
   S.players.forEach((p) => { p.x = p.y = null })
   changed()
 }
 $('#clearObstacles').onclick = () => {
-  if (!confirm('Minden akadályt törölsz? (Visszavonható.)')) return
+  if (!confirm(t('confirmClearObs'))) return
   pushUndo()
   S.obstacles = {}
   changed()
@@ -774,7 +780,7 @@ function changed() {
   render()
   if (EDIT) {
     clearTimeout(saveTimer)
-    $('#saveStatus').textContent = 'Mentés…'
+    $('#saveStatus').textContent = t('saving')
     saveTimer = setTimeout(saveNow, 700)
   }
 }
@@ -782,26 +788,26 @@ async function saveNow() {
   try {
     const r = await fetch('api/save', { method: 'POST', body: JSON.stringify(S) })
     if (!r.ok) throw new Error((await r.json()).error || r.status)
-    $('#saveStatus').textContent = 'Mentve a gépedre: ' + new Date().toLocaleTimeString('hu-HU')
+    $('#saveStatus').textContent = t('savedAt', { t: new Date().toLocaleTimeString(locale()) })
   } catch (err) {
-    $('#saveStatus').textContent = '⚠ Nem sikerült menteni: ' + err.message
+    $('#saveStatus').textContent = '⚠ ' + t('saveFail', { e: err.message })
   }
 }
 $('#publish').onclick = async () => {
-  if (!confirm('Közzéteszed a térképet? Mindenki ezt fogja látni a nyilvános oldalon.')) return
+  if (!confirm(t('publishConfirm'))) return
   clearTimeout(saveTimer)
   S.updated = new Date().toISOString()
   renderPanel()
-  $('#saveStatus').textContent = 'Közzététel…'
+  $('#saveStatus').textContent = t('publishing')
   try {
     const r = await fetch('api/publish', { method: 'POST', body: JSON.stringify(S) })
     const res = await r.json()
     if (!res.ok) throw new Error((res.log || [res.error]).filter(Boolean).join('\n'))
-    $('#saveStatus').textContent = 'Közzétéve: ' + new Date().toLocaleTimeString('hu-HU') + ' (1-2 perc, mire a nyilvános oldalon is látszik)'
-    toast('Közzétéve ✔')
+    $('#saveStatus').textContent = t('publishedAt', { t: new Date().toLocaleTimeString(locale()) })
+    toast(t('published'))
   } catch (err) {
-    $('#saveStatus').textContent = '⚠ Közzététel sikertelen'
-    toast('Közzététel sikertelen:\n' + err.message)
+    $('#saveStatus').textContent = '⚠ ' + t('publishFail')
+    toast(t('publishFail') + ':\n' + err.message)
   }
 }
 
@@ -817,7 +823,7 @@ $('#importFile').addEventListener('change', async (e) => {
     syncSettingsInputs()
     changed()
     fitView()
-  } catch (err) { toast('Hibás fájl: ' + err.message) }
+  } catch (err) { toast(t('badFile', { e: err.message })) }
   e.target.value = ''
 })
 
@@ -852,7 +858,7 @@ $('#png').onclick = () => {
   g.fillStyle = '#8fa196'
   g.font = '14px system-ui, Segoe UI, sans-serif'
   g.textAlign = 'right'
-  g.fillText(`${new Date().toLocaleDateString('hu-HU')} · ${D.terr.size} hex terület`, w - 14, header / 2)
+  g.fillText(`${new Date().toLocaleDateString(locale())} · ${t('statTerr')}: ${D.terr.size} ${t('hex')}`, w - 14, header / 2)
   off.toBlob((blob) => download(blob, `hive-${new Date().toISOString().slice(0, 10)}.png`), 'image/png')
 }
 
@@ -885,7 +891,7 @@ function normalize(s) {
 }
 
 function demoState() {
-  const s = normalize({ title: 'Demó' })
+  const s = normalize({ title: 'Demo' })
   s.structures.push({ id: uid(), type: 'hq', x: 55, y: 58 }, { id: uid(), type: 'tower', x: 66, y: 58 })
   for (let i = 1; i <= 12; i++) s.players.push({ id: uid(), name: 'Player ' + i, power: (13 - i) * 1e6, x: null, y: null })
   for (const [x, y] of [[48, 50], [49, 50], [48, 51], [49, 51], [50, 51], [47, 52], [48, 52], [49, 52]]) s.obstacles[key(x, y)] = 'terrain'
@@ -893,11 +899,28 @@ function demoState() {
   return s
 }
 
+function setupLang() {
+  const sel = $('#lang')
+  sel.innerHTML = Object.entries(LANGS).map(([code, l]) => `<option value="${code}">${l.name}</option>`).join('')
+  sel.value = LANG
+  sel.addEventListener('change', () => {
+    LANG = sel.value
+    localStorage.setItem('hive-lang', LANG)
+    applyI18n()
+    if (S) { recompute(); renderPanel(); runSearch(false); render() }
+  })
+  applyI18n()
+}
+
 async function init() {
-  try {
-    const r = await fetch('api/ping', { cache: 'no-store' })
-    EDIT = r.ok && (await r.json()).ok === true
-  } catch { EDIT = false }
+  setupLang()
+  // Szerkesztő csak a saját gépen futó szerverrel van; a GitHub Pages-en meg sem próbáljuk.
+  if (['localhost', '127.0.0.1', '[::1]'].includes(location.hostname)) {
+    try {
+      const r = await fetch('api/ping', { cache: 'no-store' })
+      EDIT = r.ok && (await r.json()).ok === true
+    } catch { EDIT = false }
+  }
   document.body.classList.toggle('edit', EDIT)
 
   let data = null

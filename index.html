@@ -10,103 +10,106 @@
 <div id="app">
   <aside id="panel">
     <header>
-      <h1 id="title">Hive Planner</h1>
+      <div class="head-row">
+        <h1 id="title">Hive Planner</h1>
+        <select id="lang" aria-label="Language"></select>
+      </div>
       <div id="subtitle" class="muted"></div>
     </header>
 
     <section>
-      <input id="search" type="search" placeholder="Játékos keresése…" autocomplete="off">
+      <input id="search" type="search" data-i18n-ph="searchPh" autocomplete="off">
       <div id="searchResult" class="muted small"></div>
     </section>
 
     <section class="edit-only">
-      <h2>Eszközök</h2>
+      <h2 data-i18n="tools"></h2>
       <div class="tools" id="tools">
-        <button data-tool="move" class="active" title="Épület húzása, térkép mozgatása">✋ Mozgatás</button>
-        <button data-tool="hq" title="HQ lerakása / áthelyezése"><i class="dot" style="background:var(--hq)"></i>HQ</button>
-        <button data-tool="tower" title="Alliance tower: területet ad"><i class="dot" style="background:var(--tower)"></i>Tower</button>
-        <button data-tool="drop" title="Drop point lerakása"><i class="dot" style="background:var(--drop)"></i>Drop point</button>
-        <button data-tool="city" title="A kiválasztott (vagy következő) játékos lerakása"><i class="dot" style="background:var(--city)"></i>Player city</button>
-        <button data-tool="statue" title="Szobor (dísz, egy háznyi)"><i class="dot" style="background:var(--statue)"></i>Szobor</button>
-        <button data-tool="mine" title="Alliance bánya (HQ méretű, mozgatható)"><i class="dot" style="background:var(--mine)"></i>Alliance bánya</button>
+        <button data-tool="move" class="active">✋ <span data-i18n="move"></span></button>
+        <button data-tool="hq"><i class="dot" style="background:var(--hq)"></i><span data-i18n="hq"></span></button>
+        <button data-tool="tower"><i class="dot" style="background:var(--tower)"></i><span data-i18n="tower"></span></button>
+        <button data-tool="drop"><i class="dot" style="background:var(--drop)"></i><span data-i18n="drop"></span></button>
+        <button data-tool="city"><i class="dot" style="background:var(--city)"></i><span data-i18n="city"></span></button>
+        <button data-tool="statue"><i class="dot" style="background:var(--statue)"></i><span data-i18n="statue"></span></button>
+        <button data-tool="mine"><i class="dot" style="background:var(--mine)"></i><span data-i18n="mine"></span></button>
       </div>
       <div class="tools" style="margin-top:6px">
-        <button data-tool="terrain" title="Terep akadály festése"><i class="dot" style="background:var(--terrain)"></i>Terep</button>
-        <button data-tool="resmine" title="Bánya akadály festése"><i class="dot" style="background:var(--resmine)"></i>Bánya akadály</button>
-        <button data-tool="erase" title="Akadály törlése">🧽 Radír</button>
-        <button id="undo" title="Ctrl+Z">↶ Vissza</button>
+        <button data-tool="terrain"><i class="dot" style="background:var(--terrain)"></i><span data-i18n="terrain"></span></button>
+        <button data-tool="resmine"><i class="dot" style="background:var(--resmine)"></i><span data-i18n="resmine"></span></button>
+        <button data-tool="erase">🧽 <span data-i18n="erase"></span></button>
+        <button id="undo" title="Ctrl+Z">↶ <span data-i18n="undo"></span></button>
       </div>
-      <label class="row small" id="brushRow">Ecset mérete
+      <label class="row small" id="brushRow"><span data-i18n="brush"></span>
         <select id="brush"><option value="0">1 hex</option><option value="1" selected>7 hex</option><option value="2">19 hex</option><option value="3">37 hex</option></select>
       </label>
-      <p class="muted small">Jobb klikk egy épületen: törlés. Dupla klikk egy cityn: átnevezés. Ctrl+Z: visszavonás.</p>
+      <p class="muted small" data-i18n="editHint"></p>
     </section>
 
     <section class="edit-only">
-      <h2>Automatikus</h2>
+      <h2 data-i18n="auto"></h2>
       <div class="btns">
-        <button id="autoAll" class="primary" title="Drop pointok és játékosok újrarendezése">⚡ Drop pointok + játékosok</button>
-        <button id="autoPlayers" title="A drop pointok maradnak, csak a játékosokat rendezi">Csak játékosok</button>
+        <button id="autoAll" class="primary">⚡ <span data-i18n="autoAll"></span></button>
+        <button id="autoPlayers" data-i18n="autoPlayers"></button>
       </div>
-      <label class="row small">Drop pointok száma <input id="dropCount" type="number" min="0" max="50"></label>
-      <p class="muted small">Csak a HQ és a towerek által lefedett területre rak, és kikerüli az akadályokat, a szobrot és a bányát. A játékosok power szerint kerülnek a HQ köré (a legerősebb a legközelebb), hézag nélkül. A drop pointok egyenletesen elosztva kerülnek közéjük. A towereket és a HQ-t te helyezed el.</p>
+      <label class="row small"><span data-i18n="dropCount"></span> <input id="dropCount" type="number" min="0" max="50"></label>
+      <p class="muted small" data-i18n="autoHint"></p>
     </section>
 
     <section>
-      <h2>Állapot</h2>
+      <h2 data-i18n="status"></h2>
       <div id="stats" class="small"></div>
     </section>
 
     <section class="grow">
-      <h2>Játékosok <span id="playerCount" class="muted"></span></h2>
+      <h2><span data-i18n="players"></span> <span id="playerCount" class="muted"></span></h2>
       <ul id="players"></ul>
     </section>
 
     <section class="edit-only">
       <details>
-        <summary>Játékosok beírása listából</summary>
-        <p class="muted small">Soronként egy játékos: <code>Név; power</code> (pl. <code>Rika; 12.5M</code>). Aki már a térképen van, a helyén marad. Aki kimarad a listából, törlődik.</p>
+        <summary data-i18n="bulk"></summary>
+        <p class="muted small" data-i18n-html="bulkHint"></p>
         <textarea id="bulk" rows="8" spellcheck="false"></textarea>
-        <button id="bulkApply">Lista alkalmazása</button>
+        <button id="bulkApply" data-i18n="bulkApply"></button>
       </details>
     </section>
 
     <section class="edit-only">
       <details>
-        <summary>Beállítások (térkép, méretek)</summary>
-        <label class="row small">Szövetség neve <input id="setTitle" type="text"></label>
-        <label class="row small">Térkép szélessége (hex) <input data-set="mapWidth" type="number" min="10" max="2000"></label>
-        <label class="row small">Térkép magassága (hex) <input data-set="mapHeight" type="number" min="10" max="2000"></label>
-        <label class="row small">City sugár (1 = 7 hex) <input data-set="cityFootprint" type="number" min="0" max="4"></label>
-        <label class="row small">Kötelező hely cityk között <input data-set="cityGap" type="number" min="0" max="5"></label>
+        <summary data-i18n="settings"></summary>
+        <label class="row small"><span data-i18n="setTitle"></span> <input id="setTitle" type="text"></label>
+        <label class="row small"><span data-i18n="mapW"></span> <input data-set="mapWidth" type="number" min="10" max="2000"></label>
+        <label class="row small"><span data-i18n="mapH"></span> <input data-set="mapHeight" type="number" min="10" max="2000"></label>
+        <label class="row small"><span data-i18n="cityR"></span> <input data-set="cityFootprint" type="number" min="0" max="4"></label>
+        <label class="row small"><span data-i18n="cityGap"></span> <input data-set="cityGap" type="number" min="0" max="5"></label>
         <table class="small settings">
-          <tr><th></th><th>Sugár</th><th>Terület</th></tr>
-          <tr><td>HQ</td><td><input data-type="hq" data-field="footprint" type="number" min="0" max="5"></td><td><input data-type="hq" data-field="territory" type="number" min="0" max="30"></td></tr>
-          <tr><td>Drop point</td><td><input data-type="drop" data-field="footprint" type="number" min="0" max="5"></td><td class="muted">–</td></tr>
-          <tr><td>Tower</td><td><input data-type="tower" data-field="footprint" type="number" min="0" max="5"></td><td><input data-type="tower" data-field="territory" type="number" min="0" max="30"></td></tr>
-          <tr><td>Szobor</td><td><input data-type="statue" data-field="footprint" type="number" min="0" max="5"></td><td class="muted">–</td></tr>
-          <tr><td>Alliance bánya</td><td><input data-type="mine" data-field="footprint" type="number" min="0" max="5"></td><td class="muted">–</td></tr>
+          <tr><th></th><th data-i18n="radius"></th><th data-i18n="territory"></th></tr>
+          <tr><td data-i18n="hq"></td><td><input data-type="hq" data-field="footprint" type="number" min="0" max="5"></td><td><input data-type="hq" data-field="territory" type="number" min="0" max="40"></td></tr>
+          <tr><td data-i18n="tower"></td><td><input data-type="tower" data-field="footprint" type="number" min="0" max="5"></td><td><input data-type="tower" data-field="territory" type="number" min="0" max="40"></td></tr>
+          <tr><td data-i18n="drop"></td><td><input data-type="drop" data-field="footprint" type="number" min="0" max="5"></td><td class="muted">–</td></tr>
+          <tr><td data-i18n="statue"></td><td><input data-type="statue" data-field="footprint" type="number" min="0" max="5"></td><td class="muted">–</td></tr>
+          <tr><td data-i18n="mine"></td><td><input data-type="mine" data-field="footprint" type="number" min="0" max="5"></td><td class="muted">–</td></tr>
         </table>
-        <label class="row small">Terület alakja
-          <select id="shape"><option value="square">Négyzetes (sor/oszlop)</option><option value="hex">Hatszög</option></select>
+        <label class="row small"><span data-i18n="shape"></span>
+          <select id="shape"><option value="square" data-i18n="shapeSquare"></option><option value="hex" data-i18n="shapeHex"></option></select>
         </label>
-        <p class="muted small">Sugár: 0 = 1 hex, 1 = 7 hex, 2 = 19 hex. Terület: a középponttól hány hexig ad szabad területet (csak a HQ és a tower ad).</p>
+        <p class="muted small" data-i18n="settingsHint"></p>
         <div class="btns">
-          <button id="clearPlacement" class="danger">Épületek levétele</button>
-          <button id="clearObstacles" class="danger">Akadályok törlése</button>
+          <button id="clearPlacement" class="danger" data-i18n="clearPlacement"></button>
+          <button id="clearObstacles" class="danger" data-i18n="clearObstacles"></button>
         </div>
       </details>
     </section>
 
     <section>
       <div class="btns">
-        <button id="png">🖼️ Mentés képként</button>
-        <button id="exportJson" class="edit-only">Export JSON</button>
-        <button id="importJson" class="edit-only">Import JSON</button>
+        <button id="png">🖼️ <span data-i18n="png"></span></button>
+        <button id="exportJson" class="edit-only" data-i18n="exportJson"></button>
+        <button id="importJson" class="edit-only" data-i18n="importJson"></button>
         <input id="importFile" type="file" accept=".json,application/json" hidden>
       </div>
       <div class="edit-only publish">
-        <button id="publish" class="primary">🚀 Közzététel</button>
+        <button id="publish" class="primary">🚀 <span data-i18n="publish"></span></button>
         <div id="saveStatus" class="muted small"></div>
       </div>
     </section>
@@ -117,13 +120,14 @@
     <div id="info" hidden></div>
     <div id="coords" class="small"></div>
     <div id="zoom">
-      <button id="findHq" title="HQ megkeresése">HQ</button>
+      <button id="findHq" data-i18n-title="findHq">HQ</button>
       <button id="zoomOut">−</button>
       <button id="zoomIn">+</button>
     </div>
     <div id="toast" hidden></div>
   </main>
 </div>
+<script src="i18n.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
