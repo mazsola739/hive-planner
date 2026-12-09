@@ -35,6 +35,9 @@ html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
 #panel h2 { margin: 0 0 8px; font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
 #panel section { padding: 10px 16px; border-bottom: 1px solid var(--line); }
 #panel section.grow { flex: 1; min-height: 160px; }
+.support { margin: 0; padding: 8px 16px 12px; text-align: center; }
+.support a { color: var(--muted); text-decoration: none; }
+.support a:hover, .support a:focus-visible { color: var(--accent); text-decoration: underline; }
 
 .muted { color: var(--muted); }
 .small { font-size: 12px; }

@@ -28,3 +28,7 @@ pl. `.../hive-planner/?p=Rika`.
 | Terep / bánya akadály | festhető   | –                   | ide semmi nem kerülhet |
 
 A számok a Beállítások panelen átírhatók.
+
+## Támogatás
+
+Ha hasznos neked, [támogathatsz itt](https://mazsola739.github.io/mazsola739/support/) 🦄 (GitHub Sponsors).
