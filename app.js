@@ -272,7 +272,27 @@ function buildBlock(hq, need, R, blocked) {
     if (!coveredAll()) S.structures.push(tw)
   }
   recompute()
-  return cells.filter((c) => disc(c.x, c.y, R).every(([a, b]) => D.terr.has(key(a, b)) && !D.occ.has(key(a, b))))
+  const out = cells.filter((c) => disc(c.x, c.y, R).every(([a, b]) => D.terr.has(key(a, b)) && !D.occ.has(key(a, b))))
+
+  // Drop pointok fix helyen, mint a mintában: a blokk 3. oszlopában egymás alatt,
+  // 3 sor (9 hex) távolságra; felül a DP 2, alatta a DP 1. További párok 4 oszloponként.
+  const nD = Math.max(0, st.dropCount | 0)
+  const mid = (rows - 1) / 2
+  const upper = Math.max(0, Math.round(mid - 1.5)), lower = Math.min(rows - 1, upper + 3)
+  for (let i = 0; i < nD; i++) {
+    const p = Math.floor(i / 2)
+    const tx = bx0 + (2 + 4 * p) * step
+    const row = nD === 1 ? Math.round(mid) : i % 2 === 0 ? lower : upper
+    const ty = by0 + row * step
+    let c = out.find((o) => o.x === tx && o.y === ty && !o.drop)
+    if (!c) {
+      const free = out.filter((o) => !o.drop)
+      if (!free.length) break
+      c = free.reduce((m, o) => (hexDist(o.x, o.y, tx, ty) < hexDist(m.x, m.y, tx, ty) ? o : m))
+    }
+    c.drop = i + 1
+  }
+  return out
 }
 
 function autoArrange(withDrops) {
@@ -371,7 +391,8 @@ function autoArrange(withDrops) {
   // Drop pointok: azok a rácshelyek, ahonnan a legkisebb az összes város távolsága
   // a hozzá legközelebbi drop pointig (így a blokk egyes részeinek közepére kerülnek).
   const dropIdx = new Set()
-  if (nDrops > 0 && best.length) {
+  if (best.some((c) => c.drop)) best.forEach((c, i) => { if (c.drop) dropIdx.add(i) })
+  else if (nDrops > 0 && best.length) {
     const k = Math.min(nDrops, best.length)
     const dist = best.map((a) => best.map((b) => hexDist(a.x, a.y, b.x, b.y)))
     const total = (set) => best.reduce((s, _, j) => s + (set.includes(j) ? 0 : Math.min(...set.map((i) => dist[i][j]))), 0)
@@ -394,9 +415,12 @@ function autoArrange(withDrops) {
   let pi = 0, drops = 0
   const free = []
   best.forEach((c, i) => {
-    if (dropIdx.has(i)) { S.structures.push({ id: uid(), type: 'drop', x: c.x, y: c.y }); drops++ }
-    else free.push(c)
+    if (!dropIdx.has(i)) free.push(c)
   })
+  // DP sorszám szerinti sorrendben tesszük le (a fix mintában c.drop adja meg).
+  for (const c of best.filter((_, i) => dropIdx.has(i)).sort((a, b) => (a.drop || 0) - (b.drop || 0))) {
+    S.structures.push({ id: uid(), type: 'drop', x: c.x, y: c.y }); drops++
+  }
   // Játékosok power szerint csökkenő sorrendben: mindenki a választott drop pointjához
   // (vagy ha bármelyik jó, a legközelebbihez) legközelebbi szabad helyet kapja,
   // így a legerősebbek kerülnek az első sorba.
