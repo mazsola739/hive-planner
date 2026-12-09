@@ -454,6 +454,28 @@ const pointers = new Map()
 let drag = null
 let down = null
 
+// Épület a mutató alatt: pontos hex, felirat vagy a közeli kis épület (pl. 1 hexes tower) is számít
+function pickItem(px, py, hx, hy) {
+  const exact = D.occ.get(key(hx, hy))
+  if (exact) return exact
+  const fs = Math.max(10, Math.min(16, cam.z * 0.85))
+  const showLabels = cam.z >= 5
+  if (showLabels) ctx.font = `600 ${fs}px system-ui, Segoe UI, sans-serif`
+  let best = null, bestD = Infinity
+  for (const it of allItems()) {
+    const [wx, wy] = hexToWorld(it.x, it.y)
+    const sx = (wx - cam.x) * cam.z + canvas.clientWidth / 2, sy = (wy - cam.y) * cam.z + canvas.clientHeight / 2
+    const d = Math.hypot(px - sx, py - sy)
+    let hit = d <= Math.max(16, cam.z * 1.2)
+    if (!hit && showLabels) {
+      const tw = ctx.measureText(itemLabel(it)).width + 10
+      hit = Math.abs(px - sx) <= tw / 2 && Math.abs(py - sy) <= fs * 0.75
+    }
+    if (hit && d < bestD) { best = it; bestD = d }
+  }
+  return best
+}
+
 canvas.addEventListener('contextmenu', (e) => e.preventDefault())
 canvas.addEventListener('pointerdown', (e) => {
   canvas.setPointerCapture(e.pointerId)
@@ -468,8 +490,8 @@ canvas.addEventListener('pointerdown', (e) => {
   if (pointers.size > 2) return
 
   const [hx, hy] = screenToHex(e.offsetX, e.offsetY)
-  const it = D.occ.get(key(hx, hy))
-  down = { x: e.offsetX, y: e.offsetY, item: it, moved: false }
+  const it = pickItem(e.offsetX, e.offsetY, hx, hy)
+  down ={ x: e.offsetX, y: e.offsetY, item: it, moved: false }
   const pan = () => ({ mode: 'pan', sx: e.offsetX, sy: e.offsetY, cx: cam.x, cy: cam.y })
 
   if (e.button === 2) {
@@ -478,7 +500,8 @@ canvas.addEventListener('pointerdown', (e) => {
   }
   if (e.button === 1 || !EDIT) { drag = pan(); canvas.classList.add('dragging'); return }
 
-  if (tool === 'move') {
+  // Meglévő épületet bármelyik eszközzel meg lehet fogni (a radír és a festés kivételével)
+  if (tool === 'move' || (it && tool !== 'erase' && !OBSTACLES[tool])) {
     if (it) {
       pushUndo()
       const [q, r] = toAx(hx, hy), [iq, ir] = toAx(it.x, it.y)
