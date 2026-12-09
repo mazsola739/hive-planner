@@ -1,0 +1,160 @@
+{
+ "version": 2,
+ "title": "Demó",
+ "updated": null,
+ "settings": {
+  "mapWidth": 120,
+  "mapHeight": 120,
+  "cityFootprint": 1,
+  "cityGap": 0,
+  "dropCount": 2,
+  "territoryShape": "square",
+  "types": {
+   "hq": {
+    "footprint": 2,
+    "territory": 12
+   },
+   "tower": {
+    "footprint": 0,
+    "territory": 6
+   },
+   "drop": {
+    "footprint": 1,
+    "territory": 0
+   },
+   "statue": {
+    "footprint": 1,
+    "territory": 0
+   },
+   "mine": {
+    "footprint": 2,
+    "territory": 0
+   }
+  }
+ },
+ "obstacles": {
+  "48,50": "terrain",
+  "49,50": "terrain",
+  "48,51": "terrain",
+  "49,51": "terrain",
+  "50,51": "terrain",
+  "47,52": "terrain",
+  "48,52": "terrain",
+  "49,52": "terrain",
+  "62,66": "resmine",
+  "63,66": "resmine",
+  "62,67": "resmine"
+ },
+ "structures": [
+  {
+   "id": "y54wuln",
+   "type": "hq",
+   "x": 55,
+   "y": 58
+  },
+  {
+   "id": "gfpchvi",
+   "type": "tower",
+   "x": 59,
+   "y": 69
+  },
+  {
+   "id": "bt9cawa",
+   "type": "drop",
+   "x": 52,
+   "y": 60
+  },
+  {
+   "id": "vbpsniq",
+   "type": "drop",
+   "x": 52,
+   "y": 63
+  }
+ ],
+ "players": [
+  {
+   "id": "fzf0kfn",
+   "name": "Player 1",
+   "power": 12000000,
+   "x": 55,
+   "y": 54
+  },
+  {
+   "id": "y4oa550",
+   "name": "Player 2",
+   "power": 11000000,
+   "x": 52,
+   "y": 56
+  },
+  {
+   "id": "2ol3pwu",
+   "name": "Player 3",
+   "power": 10000000,
+   "x": 58,
+   "y": 56
+  },
+  {
+   "id": "dcst43o",
+   "name": "Player 4",
+   "power": 9000000,
+   "x": 58,
+   "y": 60
+  },
+  {
+   "id": "uz5s950",
+   "name": "Player 5",
+   "power": 8000000,
+   "x": 55,
+   "y": 62
+  },
+  {
+   "id": "4snrlvx",
+   "name": "Player 6",
+   "power": 7000000,
+   "x": 50,
+   "y": 58
+  },
+  {
+   "id": "8mqxql9",
+   "name": "Player 7",
+   "power": 6000000,
+   "x": 60,
+   "y": 58
+  },
+  {
+   "id": "gwdf1s9",
+   "name": "Player 8",
+   "power": 5000000,
+   "x": 52,
+   "y": 53
+  },
+  {
+   "id": "qsqthsq",
+   "name": "Player 9",
+   "power": 4000000,
+   "x": 57,
+   "y": 53
+  },
+  {
+   "id": "wqkma1v",
+   "name": "Player 10",
+   "power": 3000000,
+   "x": 57,
+   "y": 63
+  },
+  {
+   "id": "nt39wuu",
+   "name": "Player 11",
+   "power": 2000000,
+   "x": 50,
+   "y": 54
+  },
+  {
+   "id": "dqsffk1",
+   "name": "Player 12",
+   "power": 1000000,
+   "x": 60,
+   "y": 54
+  }
+ ]
+}

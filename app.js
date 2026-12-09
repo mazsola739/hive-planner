@@ -1,0 +1,920 @@
+'use strict'
+// Hive Planner – szövetségi térképtervező.
+// Szerkesztő mód: ha a helyi szerverről fut (node server.js), van /api.
+// Nézet mód: GitHub Pages, csak olvasható.
+
+const SQRT3 = Math.sqrt(3)
+const $ = (s) => document.querySelector(s)
+const $$ = (s) => [...document.querySelectorAll(s)]
+
+// ---------- Típusok és alapbeállítások ----------
+// footprint: hány hex sugarú (0 = 1 hex, 1 = 7 hex, 2 = 19 hex)
+// territory: mekkora területet tesz szabaddá (csak HQ és tower)
+// inside: csak a lefedett területen belül állhat
+const TYPES = {
+  hq: { label: 'HQ', short: 'HQ', color: '#e8b84a', source: true, single: true, footprint: 2, territory: 12 },
+  tower: { label: 'Alliance tower', short: 'Tower', color: '#b49be8', source: true, footprint: 0, territory: 6 },
+  drop: { label: 'Drop point', short: 'DP', color: '#5bb7dc', inside: true, footprint: 1, territory: 0 },
+  statue: { label: 'Szobor', short: 'Szobor', color: '#f0a6c8', inside: true, single: true, footprint: 1, territory: 0 },
+  mine: { label: 'Alliance bánya', short: 'Bánya', color: '#d9853b', inside: true, single: true, footprint: 2, territory: 0 },
+}
+const OBSTACLES = {
+  terrain: { label: 'Terep', color: '#6e5e48' },
+  resmine: { label: 'Bánya (akadály)', color: '#8e97a3' },
+}
+const CITY_COLOR = '#8fd46e'
+const INVALID_COLOR = '#e0564f'
+const BASE_COLORS = ['#2c553a', '#31603f', '#284e35']
+const TERR_COLORS = ['#4b8352', '#53905b', '#46794d']
+
+function defaultSettings() {
+  const types = {}
+  for (const [t, v] of Object.entries(TYPES)) types[t] = { footprint: v.footprint, territory: v.territory }
+  return { mapWidth: 120, mapHeight: 120, cityFootprint: 1, cityGap: 0, dropCount: 2, territoryShape: 'square', types }
+}
+
+// ---------- Állapot ----------
+let S = null // mentett állapot
+let D = { terr: new Set(), invalid: new Map(), fp: new Map(), occ: new Map() } // származtatott
+let EDIT = false
+let tool = 'move'
+let selectedId = null
+let hover = null
+let searchIds = new Set()
+const undoStack = []
+const cam = { x: 0, y: 0, z: 14 }
+
+const uid = () => Math.random().toString(36).slice(2, 9)
+const key = (x, y) => x + ',' + y
+const unkey = (k) => k.split(',').map(Number)
+const isPlaced = (p) => p.x != null && p.y != null
+const norm = (s) => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase()
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c])
+
+// ---------- Hexa matematika (hegyes tetejű, "odd-r" eltolt sorok) ----------
+const toAx = (x, y) => [x - ((y - (y & 1)) >> 1), y]
+const fromAx = (q, r) => [q + ((r - (r & 1)) >> 1), r]
+function hexDist(x1, y1, x2, y2) {
+  const [q1, r1] = toAx(x1, y1), [q2, r2] = toAx(x2, y2)
+  const dq = q1 - q2, dr = r1 - r2
+  return (Math.abs(dq) + Math.abs(dr) + Math.abs(dq + dr)) / 2
+}
+function disc(x, y, R) {
+  const [q, r] = toAx(x, y)
+  const out = []
+  for (let dq = -R; dq <= R; dq++) {
+    for (let dr = Math.max(-R, -dq - R); dr <= Math.min(R, -dq + R); dr++) out.push(fromAx(q + dq, r + dr))
+  }
+  return out
+}
+function territoryHexes(x, y, R) {
+  if (S.settings.territoryShape !== 'square') return disc(x, y, R)
+  const out = []
+  for (let dy = -R; dy <= R; dy++) for (let dx = -R; dx <= R; dx++) out.push([x + dx, y + dy])
+  return out
+}
+const inB = (x, y) => x >= 0 && y >= 0 && x < S.settings.mapWidth && y < S.settings.mapHeight
+const hexToWorld = (x, y) => [SQRT3 * (x + 0.5 * (y & 1)), 1.5 * y]
+function worldToHex(wx, wy) {
+  const q = (SQRT3 / 3) * wx - wy / 3, r = (2 / 3) * wy, s = -q - r
+  let rq = Math.round(q), rr = Math.round(r), rs = Math.round(s)
+  const dq = Math.abs(rq - q), dr = Math.abs(rr - r), ds = Math.abs(rs - s)
+  if (dq > dr && dq > ds) rq = -rr - rs
+  else if (dr > ds) rr = -rq - rs
+  return fromAx(rq, rr)
+}
+// a 6 él irányai (axiális) a sarok-sorrendhez igazítva: K, DK, DNy, Ny, ÉNy, ÉK
+const EDGE_DIRS = [[1, 0], [0, 1], [-1, 1], [-1, 0], [0, -1], [1, -1]]
+const CORNERS = [0, 1, 2, 3, 4, 5].map((i) => {
+  const a = ((60 * i - 30) * Math.PI) / 180
+  return [Math.cos(a), Math.sin(a)]
+})
+
+// ---------- Elemek ----------
+const fpRadius = (it) => (it.type ? S.settings.types[it.type].footprint : S.settings.cityFootprint)
+function itemLabel(it) {
+  if (!it.type) return it.name
+  if (it.type === 'drop' || it.type === 'tower') {
+    const same = S.structures.filter((s) => s.type === it.type)
+    return TYPES[it.type].short + ' ' + (same.indexOf(it) + 1)
+  }
+  return TYPES[it.type].short
+}
+const itemColor = (it) => (it.type ? TYPES[it.type].color : CITY_COLOR)
+const allItems = () => [...S.structures, ...S.players.filter(isPlaced)]
+const findItem = (id) => S.structures.find((s) => s.id === id) || S.players.find((p) => p.id === id)
+
+// ---------- Származtatott adatok: terület, ütközések, hibák ----------
+function recompute() {
+  const st = S.settings
+  const terr = new Set(), invalid = new Map(), fp = new Map(), occ = new Map()
+  const bad = (it, msg) => { if (!invalid.has(it.id)) invalid.set(it.id, msg) }
+  const addTerr = (s) => {
+    for (const [x, y] of territoryHexes(s.x, s.y, st.types[s.type].territory)) if (inB(x, y)) terr.add(key(x, y))
+  }
+
+  // Terület: HQ, majd azok a towerek, amelyek már lefedett területen állnak (láncolhatók).
+  const hq = S.structures.find((s) => s.type === 'hq')
+  if (hq) addTerr(hq)
+  let pending = S.structures.filter((s) => s.type === 'tower')
+  let progress = true
+  while (progress) {
+    progress = false
+    pending = pending.filter((t) => {
+      if (terr.has(key(t.x, t.y))) { addTerr(t); progress = true; return false }
+      return true
+    })
+  }
+  for (const t of pending) bad(t, 'Nincs lefedett területen (a HQ vagy egy másik tower területén kell állnia)')
+
+  for (const it of allItems()) {
+    const hexes = disc(it.x, it.y, fpRadius(it))
+    fp.set(it.id, hexes)
+    const mustInside = !it.type || TYPES[it.type].inside
+    for (const [x, y] of hexes) {
+      const k = key(x, y)
+      if (!inB(x, y)) { bad(it, 'Kilóg a térképről'); continue }
+      if (S.obstacles[k]) bad(it, 'Akadályon áll (' + OBSTACLES[S.obstacles[k]].label + ')')
+      const other = occ.get(k)
+      if (other && other !== it) { bad(it, 'Ütközik: ' + itemLabel(other)); bad(other, 'Ütközik: ' + itemLabel(it)) }
+      occ.set(k, it)
+      if (mustInside && !terr.has(k)) bad(it, 'Kilóg a lefedett területről')
+    }
+  }
+
+  if (st.cityGap > 0) {
+    const cities = S.players.filter(isPlaced)
+    const minD = 2 * st.cityFootprint + 1 + st.cityGap
+    for (let i = 0; i < cities.length; i++) for (let j = i + 1; j < cities.length; j++) {
+      const a = cities[i], b = cities[j]
+      if (hexDist(a.x, a.y, b.x, b.y) < minD) { bad(a, 'Túl közel: ' + b.name); bad(b, 'Túl közel: ' + a.name) }
+    }
+  }
+  D = { terr, invalid, fp, occ }
+}
+
+// ---------- Automatikus elrendezés ----------
+// A 7 hexes (és nagyobb) virágok hézag nélkül csempézik a síkot; ez a rács-teszt
+// eldönti, hogy egy hex az adott eltolású csempézés középpontja-e.
+function isLattice(q, r, f) {
+  const N = 3 * f * f + 3 * f + 1
+  const m = (a) => ((a % N) + N) % N
+  return m((f + 1) * q - f * r) === 0 && m(f * q + (2 * f + 1) * r) === 0
+}
+
+function autoArrange(withDrops) {
+  const hq = S.structures.find((s) => s.type === 'hq')
+  if (!hq) return toast('Előbb tedd le a HQ-t.')
+  pushUndo()
+  if (withDrops) S.structures = S.structures.filter((s) => s.type !== 'drop')
+  for (const p of S.players) p.x = p.y = null
+  recompute()
+
+  const st = S.settings
+  const nDrops = withDrops ? Math.max(0, st.dropCount | 0) : 0
+  const order = [...S.players].sort((a, b) => (b.power || 0) - (a.power || 0))
+  const need = order.length + nDrops
+  const R = Math.max(st.cityFootprint, nDrops ? st.types.drop.footprint : 0)
+  const blocked = new Set([...D.occ.keys(), ...Object.keys(S.obstacles)])
+  const [hx, hy] = hexToWorld(hq.x, hq.y)
+
+  // Jelölt középpontok: a teljes alapterület a lefedett területen, szabad hexeken.
+  const cands = []
+  for (const k of D.terr) {
+    const [x, y] = unkey(k)
+    const ok = disc(x, y, R).every(([a, b]) => { const kk = key(a, b); return inB(a, b) && D.terr.has(kk) && !blocked.has(kk) })
+    if (!ok) continue
+    const [wx, wy] = hexToWorld(x, y)
+    cands.push({ x, y, ax: toAx(x, y), d: hexDist(x, y, hq.x, hq.y), e: Math.hypot(wx - hx, wy - hy) })
+  }
+  cands.sort((a, b) => a.d - b.d || a.e - b.e)
+
+  const minD = 2 * R + 1 + st.cityGap
+  const pick = (pools) => {
+    const chosen = []
+    for (const pool of pools) for (const c of pool) {
+      if (chosen.length >= need) return chosen
+      if (chosen.every((o) => hexDist(o.x, o.y, c.x, c.y) >= minD)) chosen.push(c)
+    }
+    return chosen
+  }
+  const cost = (arr) => arr.reduce((s, c) => s + c.e, 0)
+  const better = (a, b) => a.length > b.length || (a.length === b.length && cost(a) < cost(b))
+
+  let best = pick([cands])
+  if (st.cityGap === 0 && R > 0) {
+    for (let dq = -R; dq <= R; dq++) for (let dr = Math.max(-R, -dq - R); dr <= Math.min(R, -dq + R); dr++) {
+      const lattice = cands.filter((c) => isLattice(c.ax[0] - dq, c.ax[1] - dr, R))
+      const res = pick([lattice, cands])
+      if (better(res, best)) best = res
+    }
+  }
+  best.sort((a, b) => a.d - b.d || a.e - b.e)
+
+  // A drop pointok egyenletesen elosztva a játékosok között, a többi hely power szerint.
+  const dropIdx = new Set()
+  for (let i = 0; i < nDrops && i < best.length; i++) dropIdx.add(Math.min(best.length - 1, Math.floor(((i + 0.5) * best.length) / nDrops)))
+  let pi = 0, drops = 0
+  best.forEach((c, i) => {
+    if (dropIdx.has(i)) { S.structures.push({ id: uid(), type: 'drop', x: c.x, y: c.y }); drops++ }
+    else if (pi < order.length) { const p = order[pi++]; p.x = c.x; p.y = c.y }
+  })
+  changed()
+  const left = order.length - pi
+  let msg = `Elhelyezve: ${pi}/${order.length} játékos` + (nDrops ? `, ${drops}/${nDrops} drop point` : '')
+  if (left > 0 || drops < nDrops) msg += '\nNem fért el minden. Tegyél le még towert, vagy csökkentsd a drop pointok számát.'
+  toast(msg)
+}
+
+// ---------- Szerkesztés ----------
+function pushUndo() {
+  undoStack.push(JSON.stringify(S))
+  if (undoStack.length > 150) undoStack.shift()
+}
+function undo() {
+  if (!undoStack.length) return toast('Nincs mit visszavonni.')
+  S = JSON.parse(undoStack.pop())
+  syncSettingsInputs()
+  changed()
+}
+function removeItem(it) {
+  if (it.type) S.structures = S.structures.filter((s) => s !== it)
+  else it.x = it.y = null
+  if (selectedId === it.id) selectedId = null
+}
+function placeAt(t, x, y) {
+  if (t === 'city') {
+    let p = S.players.find((p) => p.id === selectedId && !isPlaced(p)) || S.players.find((p) => !isPlaced(p))
+    if (!p) {
+      const name = prompt('Nincs több elhelyezetlen játékos. Új játékos neve:')
+      if (!name || !name.trim()) return null
+      p = { id: uid(), name: name.trim(), power: 0, x: null, y: null }
+      S.players.push(p)
+    }
+    p.x = x; p.y = y
+    return p
+  }
+  if (TYPES[t].single) {
+    const existing = S.structures.find((s) => s.type === t)
+    if (existing) { existing.x = x; existing.y = y; return existing }
+  }
+  const s = { id: uid(), type: t, x, y }
+  S.structures.push(s)
+  return s
+}
+function paint(x, y) {
+  const R = Number($('#brush').value)
+  for (const [a, b] of disc(x, y, R)) {
+    if (!inB(a, b)) continue
+    const k = key(a, b)
+    if (tool === 'erase') delete S.obstacles[k]
+    else S.obstacles[k] = tool
+  }
+  recompute()
+}
+
+// ---------- Rajzolás ----------
+const canvas = $('#map')
+const ctx = canvas.getContext('2d')
+let renderQueued = false
+function render() {
+  if (renderQueued) return
+  renderQueued = true
+  requestAnimationFrame(() => {
+    renderQueued = false
+    const dpr = window.devicePixelRatio || 1
+    const w = canvas.clientWidth, h = canvas.clientHeight
+    if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+      canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr)
+    }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+    drawScene(ctx, w, h, cam, { hover: EDIT ? hover : null, live: true })
+  })
+}
+
+function hexPath(path, px, py, rad) {
+  path.moveTo(px + CORNERS[0][0] * rad, py + CORNERS[0][1] * rad)
+  for (let i = 1; i < 6; i++) path.lineTo(px + CORNERS[i][0] * rad, py + CORNERS[i][1] * rad)
+  path.closePath()
+}
+
+function drawScene(g, w, h, c, opts = {}) {
+  const W = S.settings.mapWidth, H = S.settings.mapHeight
+  const sx = (wx) => (wx - c.x) * c.z + w / 2
+  const sy = (wy) => (wy - c.y) * c.z + h / 2
+  const toScreen = (x, y) => { const [wx, wy] = hexToWorld(x, y); return [sx(wx), sy(wy)] }
+
+  g.fillStyle = '#0f1511'
+  g.fillRect(0, 0, w, h)
+
+  const wx0 = c.x - w / 2 / c.z, wx1 = c.x + w / 2 / c.z
+  const wy0 = c.y - h / 2 / c.z, wy1 = c.y + h / 2 / c.z
+  const r0 = Math.max(0, Math.floor(wy0 / 1.5) - 1), r1 = Math.min(H - 1, Math.ceil(wy1 / 1.5) + 1)
+  const c0 = Math.max(0, Math.floor(wx0 / SQRT3) - 1), c1 = Math.min(W - 1, Math.ceil(wx1 / SQRT3) + 1)
+  const rad = c.z * (c.z >= 7 ? 0.92 : 1.0)
+
+  // Alap hexek, terület, akadályok — színenként egy útvonal (gyors).
+  const base = BASE_COLORS.map(() => new Path2D())
+  const terr = TERR_COLORS.map(() => new Path2D())
+  const obs = { terrain: new Path2D(), resmine: new Path2D() }
+  for (let y = r0; y <= r1; y++) for (let x = c0; x <= c1; x++) {
+    const k = key(x, y)
+    const [px, py] = toScreen(x, y)
+    const shade = Math.abs(x * 31 + y * 17 + ((x * y) & 5)) % 3
+    const o = S.obstacles[k]
+    hexPath(o ? obs[o] : D.terr.has(k) ? terr[shade] : base[shade], px, py, rad)
+  }
+  base.forEach((p, i) => { g.fillStyle = BASE_COLORS[i]; g.fill(p) })
+  terr.forEach((p, i) => { g.fillStyle = TERR_COLORS[i]; g.fill(p) })
+  for (const [k, p] of Object.entries(obs)) { g.fillStyle = OBSTACLES[k].color; g.fill(p) }
+
+  // Épületek alapterülete
+  const visible = (px, py) => px > -c.z * 6 && py > -c.z * 6 && px < w + c.z * 6 && py < h + c.z * 6
+  for (const it of allItems()) {
+    const hexes = D.fp.get(it.id) || []
+    const path = new Path2D()
+    for (const [x, y] of hexes) if (inB(x, y)) { const [px, py] = toScreen(x, y); hexPath(path, px, py, rad) }
+    g.fillStyle = D.invalid.has(it.id) ? INVALID_COLOR : itemColor(it)
+    g.fill(path)
+    if (it.id === selectedId || searchIds.has(it.id)) {
+      g.lineWidth = Math.max(2, c.z * 0.18)
+      g.strokeStyle = searchIds.has(it.id) ? '#ffe14d' : '#ffffff'
+      g.stroke(path)
+    }
+  }
+
+  // Terület körvonala
+  const outline = new Path2D()
+  for (const k of D.terr) {
+    const [x, y] = unkey(k)
+    const [px, py] = toScreen(x, y)
+    if (!visible(px, py)) continue
+    const [q, r] = toAx(x, y)
+    for (let i = 0; i < 6; i++) {
+      const [nx, ny] = fromAx(q + EDGE_DIRS[i][0], r + EDGE_DIRS[i][1])
+      if (D.terr.has(key(nx, ny))) continue
+      const a = CORNERS[i], b = CORNERS[(i + 1) % 6]
+      outline.moveTo(px + a[0] * c.z, py + a[1] * c.z)
+      outline.lineTo(px + b[0] * c.z, py + b[1] * c.z)
+    }
+  }
+  g.lineWidth = Math.max(1.5, c.z * 0.13)
+  g.strokeStyle = '#a9f2b4'
+  g.stroke(outline)
+
+  // Térkép széle
+  g.lineWidth = 2
+  g.strokeStyle = '#55665a'
+  g.strokeRect(sx(-SQRT3 / 2), sy(-1), (W + 0.5) * SQRT3 * c.z, (1.5 * H + 0.5) * c.z)
+
+  // Keresési találatok kiemelése (gyűrű, hogy kis nagyításnál is látszódjon)
+  for (const id of searchIds) {
+    const p = S.players.find((p) => p.id === id)
+    if (!p || !isPlaced(p)) continue
+    const [px, py] = toScreen(p.x, p.y)
+    g.beginPath()
+    g.arc(px, py, Math.max(18, (fpRadius(p) + 1.6) * c.z * 1.6), 0, Math.PI * 2)
+    g.lineWidth = 3
+    g.strokeStyle = '#ffe14d'
+    g.stroke()
+  }
+
+  // Feliratok
+  if (c.z >= 5 || opts.labels) {
+    const fs = Math.max(10, Math.min(16, c.z * 0.85))
+    g.font = `600 ${fs}px system-ui, Segoe UI, sans-serif`
+    g.textAlign = 'center'
+    g.textBaseline = 'middle'
+    for (const it of allItems()) {
+      const [px, py] = toScreen(it.x, it.y)
+      if (!visible(px, py)) continue
+      const text = itemLabel(it)
+      const tw = g.measureText(text).width + 10
+      g.fillStyle = 'rgba(12, 16, 13, 0.82)'
+      g.fillRect(px - tw / 2, py - fs * 0.75, tw, fs * 1.5)
+      g.fillStyle = D.invalid.has(it.id) ? '#ffb3ad' : '#ffffff'
+      g.fillText(text, px, py + 1)
+    }
+  }
+
+  // Szerkesztő: előnézet az egér alatt
+  if (opts.hover && tool !== 'move') {
+    const [hx, hy] = opts.hover
+    const R = tool === 'city' ? S.settings.cityFootprint
+      : TYPES[tool] ? S.settings.types[tool].footprint
+      : Number($('#brush').value)
+    const path = new Path2D()
+    for (const [x, y] of disc(hx, hy, R)) { const [px, py] = toScreen(x, y); hexPath(path, px, py, c.z * 0.92) }
+    g.lineWidth = 2
+    g.strokeStyle = 'rgba(255,255,255,0.8)'
+    g.setLineDash([4, 3])
+    g.stroke(path)
+    g.setLineDash([])
+  }
+}
+
+// ---------- Kamera ----------
+function screenToHex(px, py) {
+  const wx = (px - canvas.clientWidth / 2) / cam.z + cam.x
+  const wy = (py - canvas.clientHeight / 2) / cam.z + cam.y
+  return worldToHex(wx, wy)
+}
+function zoomAt(px, py, factor) {
+  const w = canvas.clientWidth, h = canvas.clientHeight
+  const wx = (px - w / 2) / cam.z + cam.x, wy = (py - h / 2) / cam.z + cam.y
+  cam.z = Math.min(60, Math.max(1.2, cam.z * factor))
+  cam.x = wx - (px - w / 2) / cam.z
+  cam.y = wy - (py - h / 2) / cam.z
+  render()
+}
+function focusHex(x, y, minZoom = 16) {
+  const [wx, wy] = hexToWorld(x, y)
+  cam.x = wx; cam.y = wy
+  cam.z = Math.max(cam.z, minZoom)
+  render()
+}
+function contentBounds(margin = 3) {
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity
+  const add = (x, y) => { const [wx, wy] = hexToWorld(x, y); minX = Math.min(minX, wx); maxX = Math.max(maxX, wx); minY = Math.min(minY, wy); maxY = Math.max(maxY, wy) }
+  for (const k of D.terr) add(...unkey(k))
+  for (const it of allItems()) for (const h of D.fp.get(it.id) || []) add(...h)
+  if (minX === Infinity) { add(0, 0); add(S.settings.mapWidth - 1, S.settings.mapHeight - 1) }
+  return { minX: minX - margin * SQRT3, maxX: maxX + margin * SQRT3, minY: minY - margin * 1.5, maxY: maxY + margin * 1.5 }
+}
+function fitView() {
+  const b = contentBounds()
+  cam.x = (b.minX + b.maxX) / 2
+  cam.y = (b.minY + b.maxY) / 2
+  cam.z = Math.min(40, Math.max(1.2, Math.min(canvas.clientWidth / (b.maxX - b.minX), canvas.clientHeight / (b.maxY - b.minY))))
+  render()
+}
+
+// ---------- Egér / érintés ----------
+const pointers = new Map()
+let drag = null
+let down = null
+
+canvas.addEventListener('contextmenu', (e) => e.preventDefault())
+canvas.addEventListener('pointerdown', (e) => {
+  canvas.setPointerCapture(e.pointerId)
+  pointers.set(e.pointerId, { x: e.offsetX, y: e.offsetY })
+  if (pointers.size === 2) {
+    const [a, b] = [...pointers.values()]
+    if (drag && drag.mode === 'item') { /* húzás közben második ujj: hagyjuk */ }
+    drag = { mode: 'pinch', d0: Math.hypot(a.x - b.x, a.y - b.y), z0: cam.z }
+    return
+  }
+  if (pointers.size > 2) return
+
+  const [hx, hy] = screenToHex(e.offsetX, e.offsetY)
+  const it = D.occ.get(key(hx, hy))
+  down = { x: e.offsetX, y: e.offsetY, item: it, moved: false }
+  const pan = () => ({ mode: 'pan', sx: e.offsetX, sy: e.offsetY, cx: cam.x, cy: cam.y })
+
+  if (e.button === 2) {
+    if (EDIT && it) { pushUndo(); removeItem(it); changed() }
+    return
+  }
+  if (e.button === 1 || !EDIT) { drag = pan(); canvas.classList.add('dragging'); return }
+
+  if (tool === 'move') {
+    if (it) {
+      pushUndo()
+      const [q, r] = toAx(hx, hy), [iq, ir] = toAx(it.x, it.y)
+      drag = { mode: 'item', item: it, dq: iq - q, dr: ir - r, start: key(it.x, it.y) }
+      selectedId = it.id
+      renderPanel()
+    } else drag = pan()
+    canvas.classList.add('dragging')
+  } else if (tool === 'erase' || OBSTACLES[tool]) {
+    pushUndo()
+    paint(hx, hy)
+    drag = { mode: 'paint' }
+  } else {
+    pushUndo()
+    const item = placeAt(tool, hx, hy)
+    pointers.delete(e.pointerId) // a prompt miatt elveszhet a felengedés
+    if (!item) { undoStack.pop(); return }
+    pointers.set(e.pointerId, { x: e.offsetX, y: e.offsetY })
+    selectedId = item.id
+    drag = { mode: 'item', item, dq: 0, dr: 0, start: null }
+    changed()
+  }
+  render()
+})
+
+canvas.addEventListener('pointermove', (e) => {
+  if (pointers.has(e.pointerId)) pointers.set(e.pointerId, { x: e.offsetX, y: e.offsetY })
+  const [hx, hy] = screenToHex(e.offsetX, e.offsetY)
+  hover = [hx, hy]
+  $('#coords').textContent = inB(hx, hy) ? `X: ${hx}  Y: ${hy}` : ''
+  if (down && Math.hypot(e.offsetX - down.x, e.offsetY - down.y) > 4) down.moved = true
+
+  if (drag?.mode === 'pinch' && pointers.size === 2) {
+    const [a, b] = [...pointers.values()]
+    const d = Math.hypot(a.x - b.x, a.y - b.y)
+    const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2
+    zoomAt(mx, my, (drag.z0 * (d / drag.d0)) / cam.z)
+    return
+  }
+  if (drag?.mode === 'pan') {
+    cam.x = drag.cx - (e.offsetX - drag.sx) / cam.z
+    cam.y = drag.cy - (e.offsetY - drag.sy) / cam.z
+  } else if (drag?.mode === 'item') {
+    const [q, r] = toAx(hx, hy)
+    const [nx, ny] = fromAx(q + drag.dq, r + drag.dr)
+    if (nx !== drag.item.x || ny !== drag.item.y) { drag.item.x = nx; drag.item.y = ny; recompute(); renderInfo() }
+  } else if (drag?.mode === 'paint') {
+    paint(hx, hy)
+  }
+  render()
+})
+
+function endPointer(e) {
+  pointers.delete(e.pointerId)
+  canvas.classList.remove('dragging')
+  if (drag?.mode === 'pinch') { if (pointers.size === 0) drag = null; return }
+  if (drag?.mode === 'item') {
+    if (drag.start && drag.start === key(drag.item.x, drag.item.y)) undoStack.pop() // nem mozdult
+    else changed()
+  } else if (drag?.mode === 'paint') changed()
+  if (down && !down.moved && (drag?.mode === 'pan' || drag?.mode === 'item' || !drag)) {
+    selectedId = down.item ? down.item.id : null
+    renderPanel()
+    render()
+  }
+  drag = null
+  down = null
+}
+canvas.addEventListener('pointerup', endPointer)
+canvas.addEventListener('pointercancel', endPointer)
+canvas.addEventListener('pointerleave', () => { hover = null; render() })
+
+canvas.addEventListener('dblclick', (e) => {
+  if (!EDIT) return
+  const [hx, hy] = screenToHex(e.offsetX, e.offsetY)
+  const it = D.occ.get(key(hx, hy))
+  if (it && !it.type) editPlayer(it)
+})
+
+canvas.addEventListener('wheel', (e) => {
+  e.preventDefault()
+  zoomAt(e.offsetX, e.offsetY, Math.exp(-e.deltaY * 0.0015))
+}, { passive: false })
+
+window.addEventListener('keydown', (e) => {
+  if (!EDIT || e.target.matches('input, textarea, select')) return
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); undo() }
+  if ((e.key === 'Delete' || e.key === 'Backspace') && selectedId) {
+    const it = findItem(selectedId)
+    if (it) { pushUndo(); removeItem(it); changed() }
+  }
+  if (e.key === 'Escape') { selectedId = null; setTool('move'); renderPanel(); render() }
+})
+window.addEventListener('resize', render)
+
+// ---------- Panel ----------
+function fmtPower(n) {
+  if (!n) return ''
+  if (n >= 1e9) return (n / 1e9).toFixed(1).replace(/\.0$/, '') + 'B'
+  if (n >= 1e6) return (n / 1e6).toFixed(1).replace(/\.0$/, '') + 'M'
+  if (n >= 1e3) return (n / 1e3).toFixed(0) + 'K'
+  return String(n)
+}
+function parsePower(s) {
+  s = String(s || '').trim().toUpperCase().replace(/\s/g, '')
+  if (!s) return 0
+  const mult = { K: 1e3, M: 1e6, B: 1e9 }[s.slice(-1)] || 1
+  if (mult !== 1) s = s.slice(0, -1)
+  if ((s.match(/[.,]/g) || []).length > 1 || (mult === 1 && /^\d{1,3}([.,]\d{3})+$/.test(s))) s = s.replace(/[.,]/g, '')
+  return Math.round((parseFloat(s.replace(',', '.')) || 0) * mult)
+}
+
+function renderPanel() {
+  $('#title').textContent = S.title ? `${S.title} · Hive Planner` : 'Hive Planner'
+  document.title = $('#title').textContent
+  $('#subtitle').textContent = S.updated ? 'Frissítve: ' + new Date(S.updated).toLocaleString('hu-HU') : ''
+
+  const placed = S.players.filter(isPlaced).length
+  const invalidCount = D.invalid.size
+  const count = (t) => S.structures.filter((s) => s.type === t).length
+  $('#stats').innerHTML = `
+    <div><span>Lefedett terület</span><b>${D.terr.size} hex</b></div>
+    <div><span>Elhelyezett játékosok</span><b>${placed} / ${S.players.length}</b></div>
+    <div><span>Towerek / drop pointok</span><b>${count('tower')} / ${count('drop')}</b></div>
+    ${EDIT && invalidCount ? `<div style="color:#ff8b82"><span>Hibás elhelyezés</span><b>${invalidCount}</b></div>` : ''}`
+
+  const q = norm($('#search').value.trim())
+  const list = S.players
+    .map((p, i) => ({ p, i }))
+    .filter(({ p }) => !q || norm(p.name).includes(q))
+  $('#playerCount').textContent = `(${S.players.length})`
+  $('#players').innerHTML = list.map(({ p }) => {
+    const color = !isPlaced(p) ? '#56635a' : D.invalid.has(p.id) ? INVALID_COLOR : CITY_COLOR
+    const xy = isPlaced(p) ? `${p.x}:${p.y}` : 'nincs helye'
+    return `<li data-id="${p.id}" class="${p.id === selectedId ? 'selected' : ''}">
+      <i class="dot" style="background:${color}"></i>
+      <span class="name">${esc(p.name)}</span>
+      <span class="pw">${fmtPower(p.power)}</span>
+      <span class="xy">${xy}</span>
+      ${EDIT ? '<button class="del" title="Törlés">✕</button>' : ''}
+    </li>`
+  }).join('')
+  renderInfo()
+}
+
+function renderInfo() {
+  const it = selectedId && findItem(selectedId)
+  const box = $('#info')
+  if (!it || (!it.type && !isPlaced(it))) { box.hidden = true; return }
+  const reason = D.invalid.get(it.id)
+  box.hidden = false
+  box.innerHTML = `
+    <b>${esc(itemLabel(it))}</b><br>
+    ${it.type ? esc(TYPES[it.type].label) : 'Player city' + (it.power ? ' · ' + fmtPower(it.power) : '')}<br>
+    <span class="muted">Hely: X ${it.x} · Y ${it.y}</span>
+    ${EDIT && reason ? `<div class="warn">⚠ ${esc(reason)}</div>` : ''}`
+}
+
+function editPlayer(p) {
+  const name = prompt('Játékos neve:', p.name)
+  if (name == null) return
+  const power = prompt('Power (pl. 12.5M):', p.power ? fmtPower(p.power) : '')
+  pushUndo()
+  p.name = name.trim() || p.name
+  if (power != null) p.power = parsePower(power)
+  changed()
+}
+
+$('#players').addEventListener('click', (e) => {
+  const li = e.target.closest('li')
+  if (!li) return
+  const p = S.players.find((p) => p.id === li.dataset.id)
+  if (!p) return
+  if (e.target.closest('.del')) {
+    if (!confirm(`Törlöd: ${p.name}?`)) return
+    pushUndo()
+    S.players = S.players.filter((x) => x !== p)
+    changed()
+    return
+  }
+  selectedId = p.id
+  if (isPlaced(p)) focusHex(p.x, p.y)
+  else if (EDIT) { setTool('city'); toast(`Kattints a térképre: ide kerül ${p.name}.`) }
+  renderPanel()
+  render()
+})
+$('#players').addEventListener('dblclick', (e) => {
+  const li = e.target.closest('li')
+  const p = li && S.players.find((p) => p.id === li.dataset.id)
+  if (p && EDIT) editPlayer(p)
+})
+
+function runSearch(focus) {
+  const q = norm($('#search').value.trim())
+  searchIds = new Set(q ? S.players.filter((p) => norm(p.name).includes(q)).map((p) => p.id) : [])
+  const matches = S.players.filter((p) => searchIds.has(p.id))
+  const res = $('#searchResult')
+  if (!q) res.textContent = ''
+  else if (!matches.length) res.textContent = 'Nincs ilyen nevű játékos.'
+  else if (matches.length === 1) {
+    const p = matches[0]
+    res.textContent = isPlaced(p) ? `${p.name}: X ${p.x} · Y ${p.y}` : `${p.name}: még nincs helye a térképen.`
+  } else res.textContent = `${matches.length} találat. Enterrel ugrás az elsőre.`
+  const first = matches.find(isPlaced)
+  if (first && (focus || matches.length === 1)) { selectedId = first.id; focusHex(first.x, first.y) }
+  renderPanel()
+  render()
+}
+$('#search').addEventListener('input', () => runSearch(false))
+$('#search').addEventListener('keydown', (e) => { if (e.key === 'Enter') runSearch(true) })
+
+function setTool(t) {
+  tool = t
+  $$('#tools button').forEach((b) => b.classList.toggle('active', b.dataset.tool === t))
+  canvas.classList.toggle('paint', t !== 'move')
+  $('#brushRow').style.display = t === 'erase' || OBSTACLES[t] ? '' : 'none'
+  render()
+}
+$('#tools').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) setTool(b.dataset.tool) })
+
+$('#zoomIn').onclick = () => zoomAt(canvas.clientWidth / 2, canvas.clientHeight / 2, 1.3)
+$('#zoomOut').onclick = () => zoomAt(canvas.clientWidth / 2, canvas.clientHeight / 2, 1 / 1.3)
+$('#findHq').onclick = () => {
+  const hq = S.structures.find((s) => s.type === 'hq')
+  if (hq) { selectedId = hq.id; focusHex(hq.x, hq.y, 10); renderPanel() } else toast('Még nincs HQ a térképen.')
+}
+
+$('#autoAll').onclick = () => autoArrange(true)
+$('#autoPlayers').onclick = () => autoArrange(false)
+$('#undo').onclick = undo
+
+$('#bulk').closest('details').addEventListener('toggle', (e) => {
+  if (e.target.open) $('#bulk').value = S.players.map((p) => `${p.name}; ${fmtPower(p.power)}`).join('\n')
+})
+$('#bulkApply').onclick = () => {
+  const lines = $('#bulk').value.split('\n').map((l) => l.trim()).filter(Boolean)
+  const byName = new Map(S.players.map((p) => [norm(p.name), p]))
+  const next = []
+  const seen = new Set()
+  for (const line of lines) {
+    const parts = line.split(/[;\t]/)
+    const name = parts[0].trim()
+    if (!name || seen.has(norm(name))) continue
+    seen.add(norm(name))
+    const old = byName.get(norm(name))
+    const power = parts.length > 1 ? parsePower(parts[1]) : old?.power || 0
+    next.push(old ? { ...old, name, power } : { id: uid(), name, power, x: null, y: null })
+  }
+  const removed = S.players.filter((p) => !seen.has(norm(p.name)))
+  if (removed.length && !confirm(`${removed.length} játékos kimarad a listából, ezért törlődik:\n${removed.map((p) => p.name).join(', ')}\n\nFolytatod?`)) return
+  pushUndo()
+  S.players = next
+  changed()
+  toast(`Lista frissítve: ${next.length} játékos.`)
+}
+
+// Beállítások
+function syncSettingsInputs() {
+  $('#setTitle').value = S.title || ''
+  $('#dropCount').value = S.settings.dropCount
+  $('#shape').value = S.settings.territoryShape
+  $$('[data-set]').forEach((i) => { i.value = S.settings[i.dataset.set] })
+  $$('[data-type]').forEach((i) => { i.value = S.settings.types[i.dataset.type][i.dataset.field] })
+}
+const numInput = (el, fn) => el.addEventListener('change', () => {
+  const v = Math.max(Number(el.min || 0), Math.min(Number(el.max || 1e9), Math.round(Number(el.value) || 0)))
+  el.value = v
+  pushUndo(); fn(v); changed()
+})
+$$('[data-set]').forEach((el) => numInput(el, (v) => { S.settings[el.dataset.set] = v }))
+$$('[data-type]').forEach((el) => numInput(el, (v) => { S.settings.types[el.dataset.type][el.dataset.field] = v }))
+numInput($('#dropCount'), (v) => { S.settings.dropCount = v })
+$('#shape').addEventListener('change', (e) => { pushUndo(); S.settings.territoryShape = e.target.value; changed() })
+$('#setTitle').addEventListener('change', (e) => { pushUndo(); S.title = e.target.value.trim(); changed() })
+$('#clearPlacement').onclick = () => {
+  if (!confirm('Minden épületet és várost leveszel a térképről? (Az akadályok és a játékoslista megmarad. Visszavonható.)')) return
+  pushUndo()
+  S.structures = []
+  S.players.forEach((p) => { p.x = p.y = null })
+  changed()
+}
+$('#clearObstacles').onclick = () => {
+  if (!confirm('Minden akadályt törölsz? (Visszavonható.)')) return
+  pushUndo()
+  S.obstacles = {}
+  changed()
+}
+
+// ---------- Mentés, közzététel, export ----------
+let saveTimer = null
+function changed() {
+  recompute()
+  renderPanel()
+  render()
+  if (EDIT) {
+    clearTimeout(saveTimer)
+    $('#saveStatus').textContent = 'Mentés…'
+    saveTimer = setTimeout(saveNow, 700)
+  }
+}
+async function saveNow() {
+  try {
+    const r = await fetch('api/save', { method: 'POST', body: JSON.stringify(S) })
+    if (!r.ok) throw new Error((await r.json()).error || r.status)
+    $('#saveStatus').textContent = 'Mentve a gépedre: ' + new Date().toLocaleTimeString('hu-HU')
+  } catch (err) {
+    $('#saveStatus').textContent = '⚠ Nem sikerült menteni: ' + err.message
+  }
+}
+$('#publish').onclick = async () => {
+  if (!confirm('Közzéteszed a térképet? Mindenki ezt fogja látni a nyilvános oldalon.')) return
+  clearTimeout(saveTimer)
+  S.updated = new Date().toISOString()
+  renderPanel()
+  $('#saveStatus').textContent = 'Közzététel…'
+  try {
+    const r = await fetch('api/publish', { method: 'POST', body: JSON.stringify(S) })
+    const res = await r.json()
+    if (!res.ok) throw new Error((res.log || [res.error]).filter(Boolean).join('\n'))
+    $('#saveStatus').textContent = 'Közzétéve: ' + new Date().toLocaleTimeString('hu-HU') + ' (1-2 perc, mire a nyilvános oldalon is látszik)'
+    toast('Közzétéve ✔')
+  } catch (err) {
+    $('#saveStatus').textContent = '⚠ Közzététel sikertelen'
+    toast('Közzététel sikertelen:\n' + err.message)
+  }
+}
+
+$('#exportJson').onclick = () => download(new Blob([JSON.stringify(S, null, 1)], { type: 'application/json' }), 'hive-map.json')
+$('#importJson').onclick = () => $('#importFile').click()
+$('#importFile').addEventListener('change', async (e) => {
+  const f = e.target.files[0]
+  if (!f) return
+  try {
+    const data = normalize(JSON.parse(await f.text()))
+    pushUndo()
+    S = data
+    syncSettingsInputs()
+    changed()
+    fitView()
+  } catch (err) { toast('Hibás fájl: ' + err.message) }
+  e.target.value = ''
+})
+
+function download(blob, name) {
+  const a = document.createElement('a')
+  a.href = URL.createObjectURL(blob)
+  a.download = name
+  a.click()
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000)
+}
+
+$('#png').onclick = () => {
+  const b = contentBounds(2)
+  let z = 22
+  const maxSide = 7000
+  z = Math.min(z, maxSide / (b.maxX - b.minX), maxSide / (b.maxY - b.minY))
+  const w = Math.ceil((b.maxX - b.minX) * z), h = Math.ceil((b.maxY - b.minY) * z)
+  const header = 56
+  const off = document.createElement('canvas')
+  off.width = w; off.height = h + header
+  const g = off.getContext('2d')
+  g.fillStyle = '#141a16'
+  g.fillRect(0, 0, w, header)
+  g.translate(0, header)
+  drawScene(g, w, h, { x: (b.minX + b.maxX) / 2, y: (b.minY + b.maxY) / 2, z }, { labels: true })
+  g.setTransform(1, 0, 0, 1, 0, 0)
+  g.fillStyle = '#e6eee8'
+  g.font = '600 22px system-ui, Segoe UI, sans-serif'
+  g.textBaseline = 'middle'
+  g.textAlign = 'left'
+  g.fillText(S.title || 'Hive Planner', 14, header / 2)
+  g.fillStyle = '#8fa196'
+  g.font = '14px system-ui, Segoe UI, sans-serif'
+  g.textAlign = 'right'
+  g.fillText(`${new Date().toLocaleDateString('hu-HU')} · ${D.terr.size} hex terület`, w - 14, header / 2)
+  off.toBlob((blob) => download(blob, `hive-${new Date().toISOString().slice(0, 10)}.png`), 'image/png')
+}
+
+let toastTimer = null
+function toast(msg) {
+  const t = $('#toast')
+  t.textContent = msg
+  t.hidden = false
+  clearTimeout(toastTimer)
+  toastTimer = setTimeout(() => { t.hidden = true }, 4500)
+}
+
+// ---------- Betöltés ----------
+function normalize(s) {
+  const def = defaultSettings()
+  const st = { ...def, ...(s.settings || {}) }
+  st.types = {}
+  for (const t of Object.keys(TYPES)) st.types[t] = { ...def.types[t], ...((s.settings || {}).types || {})[t] }
+  let obstacles = s.obstacles || {}
+  if (Array.isArray(obstacles)) obstacles = Object.fromEntries(obstacles.map((k) => [k, 'terrain']))
+  return {
+    version: 2,
+    title: s.title || '',
+    updated: s.updated || null,
+    settings: st,
+    obstacles,
+    structures: (s.structures || []).filter((x) => TYPES[x.type]).map((x) => ({ id: x.id || uid(), type: x.type, x: x.x, y: x.y })),
+    players: (s.players || []).map((p) => ({ id: p.id || uid(), name: p.name || '?', power: p.power || 0, x: p.x ?? null, y: p.y ?? null })),
+  }
+}
+
+function demoState() {
+  const s = normalize({ title: 'Demó' })
+  s.structures.push({ id: uid(), type: 'hq', x: 55, y: 58 }, { id: uid(), type: 'tower', x: 66, y: 58 })
+  for (let i = 1; i <= 12; i++) s.players.push({ id: uid(), name: 'Player ' + i, power: (13 - i) * 1e6, x: null, y: null })
+  for (const [x, y] of [[48, 50], [49, 50], [48, 51], [49, 51], [50, 51], [47, 52], [48, 52], [49, 52]]) s.obstacles[key(x, y)] = 'terrain'
+  for (const [x, y] of [[62, 66], [63, 66], [62, 67]]) s.obstacles[key(x, y)] = 'resmine'
+  return s
+}
+
+async function init() {
+  try {
+    const r = await fetch('api/ping', { cache: 'no-store' })
+    EDIT = r.ok && (await r.json()).ok === true
+  } catch { EDIT = false }
+  document.body.classList.toggle('edit', EDIT)
+
+  let data = null
+  try {
+    const r = await fetch('data/map.json?t=' + Date.now(), { cache: 'no-store' })
+    if (r.ok) data = normalize(await r.json())
+  } catch { /* nincs még mentett térkép */ }
+  S = data || demoState()
+
+  syncSettingsInputs()
+  setTool('move')
+  recompute()
+  renderPanel()
+  fitView()
+
+  // ?p=Név a linkben: rögtön megkeresi a játékost
+  const p = new URLSearchParams(location.search).get('p')
+  if (p) { $('#search').value = p; runSearch(true) }
+}
+init()
