@@ -111,7 +111,7 @@ function itemLabel(it) {
   if (!it.type) return it.name
   if (it.type === 'drop' || it.type === 'tower') {
     const same = S.structures.filter((s) => s.type === it.type)
-    return t(TYPES[it.type].short) + ' ' + (same.indexOf(it) + 1)
+    return t(TYPES[it.type][it.type === 'drop' ? 'label' : 'short']) + ' ' + (same.indexOf(it) + 1)
   }
   return t(TYPES[it.type].short)
 }
@@ -586,6 +586,25 @@ function hexPath(path, px, py, rad) {
   path.closePath()
 }
 
+// Egy hexhalmaz külső élei egy útvonalban (épület- és területhatárokhoz).
+function edgesOf(set, toScreen, z, keep = () => true) {
+  const path = new Path2D()
+  for (const k of set) {
+    const [x, y] = unkey(k)
+    if (!inB(x, y)) continue
+    const [px, py] = toScreen(x, y)
+    if (!keep(px, py)) continue
+    const [q, r] = toAx(x, y)
+    for (let i = 0; i < 6; i++) {
+      if (set.has(key(...fromAx(q + EDGE_DIRS[i][0], r + EDGE_DIRS[i][1])))) continue
+      const a = CORNERS[i], b = CORNERS[(i + 1) % 6]
+      path.moveTo(px + a[0] * z, py + a[1] * z)
+      path.lineTo(px + b[0] * z, py + b[1] * z)
+    }
+  }
+  return path
+}
+
 function drawScene(g, w, h, c, opts = {}) {
   const W = S.settings.mapWidth, H = S.settings.mapHeight
   const sx = (wx) => (wx - c.x) * c.z + w / 2
@@ -640,6 +659,11 @@ function drawScene(g, w, h, c, opts = {}) {
     for (const [x, y] of hexes) if (inB(x, y)) { const [px, py] = toScreen(x, y); hexPath(path, px, py, rad) }
     g.fillStyle = D.invalid.has(it.id) ? INVALID_COLOR : itemColor(it)
     g.fill(path)
+    if (c.z >= 3) {
+      g.lineWidth = Math.max(1.2, c.z * 0.12)
+      g.strokeStyle = 'rgba(10, 12, 10, 0.9)'
+      g.stroke(edgesOf(new Set(hexes.map(([x, y]) => key(x, y))), toScreen, c.z))
+    }
     if (it.id === selectedId || searchIds.has(it.id)) {
       g.lineWidth = Math.max(2, c.z * 0.18)
       g.strokeStyle = searchIds.has(it.id) ? '#ffe14d' : '#ffffff'
@@ -692,6 +716,21 @@ function drawScene(g, w, h, c, opts = {}) {
     g.setLineDash([])
   }
 
+  // Kiválasztott HQ / tower: a saját területe kiemelve
+  const selSrc = selectedId && D.sources.find((s) => s.id === selectedId)
+  if (selSrc) {
+    const own = new Set(territoryHexes(selSrc.x, selSrc.y, S.settings.types[selSrc.type].territory).filter(([x, y]) => inB(x, y)).map(([x, y]) => key(x, y)))
+    const fill = new Path2D()
+    for (const k of own) { const [x, y] = unkey(k); const [px, py] = toScreen(x, y); if (visible(px, py)) hexPath(fill, px, py, rad) }
+    g.globalAlpha = 0.28
+    g.fillStyle = itemColor(selSrc)
+    g.fill(fill)
+    g.globalAlpha = 1
+    g.lineWidth = Math.max(2.5, c.z * 0.22)
+    g.strokeStyle = '#ffffff'
+    g.stroke(edgesOf(own, toScreen, c.z, visible))
+  }
+
   // Térkép széle
   g.lineWidth = 2
   g.strokeStyle = '#7a6c55'
@@ -711,7 +750,7 @@ function drawScene(g, w, h, c, opts = {}) {
 
   // Feliratok
   if (c.z >= 5 || opts.labels) {
-    const fs = Math.max(10, Math.min(16, c.z * 0.85))
+    const fs = Math.max(9, Math.min(13, c.z * 0.68))
     g.font = `600 ${fs}px system-ui, Segoe UI, sans-serif`
     g.textAlign = 'center'
     g.textBaseline = 'middle'
@@ -1035,7 +1074,10 @@ function renderInfo() {
   const sub = it.type ? t(TYPES[it.type].label) : t('city') + (it.power ? ' · ' + fmtPower(it.power) : '')
   const ov = EDIT && D.overlapOf.has(it.id)
     ? `<div class="overlap-info"><i class="swatch" style="background:${itemColor(it)}"></i>${esc(t('overlapInfo', { n: D.overlapOf.get(it.id) }))}</div>` : ''
-  box.innerHTML = `<b>${esc(itemLabel(it))}</b><br>${esc(sub)}<br>${where}${ov}${warn}`
+  const terrN = it.type && S.settings.types[it.type].territory > 0
+    ? territoryHexes(it.x, it.y, S.settings.types[it.type].territory).filter(([x, y]) => inB(x, y)).length : 0
+  const terrLine = terrN ? `<br><span class="muted">${esc(t('statTerr'))}: ${terrN} ${esc(t('hex'))}</span>` : ''
+  box.innerHTML = `<b>${esc(itemLabel(it))}</b><br>${esc(sub)}<br>${where}${terrLine}${ov}${warn}`
 }
 
 $('#players').addEventListener('change', (e) => {
