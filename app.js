@@ -198,14 +198,6 @@ function recompute() {
 }
 
 // ---------- Automatikus elrendezés ----------
-// A 7 hexes (és nagyobb) virágok hézag nélkül csempézik a síkot; ez a rács-teszt
-// eldönti, hogy egy hex az adott eltolású csempézés középpontja-e.
-function isLattice(q, r, f) {
-  const N = 3 * f * f + 3 * f + 1
-  const m = (a) => ((a % N) + N) % N
-  return m((f + 1) * q - f * r) === 0 && m(f * q + (2 * f + 1) * r) === 0
-}
-
 function autoArrange(withDrops) {
   const hq = S.structures.find((s) => s.type === 'hq')
   if (!hq) return toast(t('needHq'))
@@ -245,19 +237,77 @@ function autoArrange(withDrops) {
   const cost = (arr) => arr.reduce((s, c) => s + c.e, 0)
   const better = (a, b) => a.length > b.length || (a.length === b.length && cost(a) < cost(b))
 
-  let best = pick([cands])
-  if (st.cityGap === 0 && R > 0) {
-    for (let dq = -R; dq <= R; dq++) for (let dr = Math.max(-R, -dq - R); dr <= Math.min(R, -dq + R); dr++) {
-      const lattice = cands.filter((c) => isLattice(c.ax[0] - dq, c.ax[1] - dr, R))
-      const res = pick([lattice, cands])
+  // Sorokba-oszlopokba rendezett rács: oszlop- és sortávolság is minD (alapból 3),
+  // ahogy a játékban szokás. A rács eltolásai közül a HQ-hoz legközelebbi nyer.
+  const md = (a) => ((a % minD) + minD) % minD
+  let best = []
+  // 1. Tömör téglalap-blokk (oszlopok × sorok) a HQ-hoz a lehető legközelebb.
+  const candAt = new Map(cands.map((c) => [key(c.x, c.y), c]))
+  const shapes = []
+  for (let c = 1; c <= need; c++) {
+    const r = Math.ceil(need / c)
+    if (Math.max(c, r) <= 2 * Math.min(c, r) + 1) shapes.push([c, r])
+  }
+  let rect = null
+  for (const [cw, rh] of shapes) for (let ox = 0; ox < minD; ox++) for (let oy = 0; oy < minD; oy++) {
+    for (let x0 = ox; x0 + (cw - 1) * minD < st.mapWidth; x0 += minD) {
+      const cx = x0 + ((cw - 1) * minD) / 2
+      if (Math.abs(cx - hq.x) > 40) continue
+      for (let y0 = oy; y0 + (rh - 1) * minD < st.mapHeight; y0 += minD) {
+        const [wx, wy] = hexToWorld(Math.round(cx), Math.round(y0 + ((rh - 1) * minD) / 2))
+        const score = Math.hypot(wx - hx, wy - hy) + (cw * rh - need) * 0.5
+        if (rect && score >= rect.score) continue
+        const cells = []
+        let ok = true
+        for (let i = 0; i < cw && ok; i++) for (let j = 0; j < rh; j++) {
+          const c = candAt.get(key(x0 + i * minD, y0 + j * minD))
+          if (!c) { ok = false; break }
+          cells.push(c)
+        }
+        if (ok) rect = { score, cells }
+      }
+    }
+  }
+  if (rect) best = rect.cells.sort((a, b) => a.e - b.e).slice(0, need)
+  // 2. Ha nincs ilyen blokk: rácspontok a HQ körül.
+  if (best.length < need) for (let ox = 0; ox < minD; ox++) for (let oy = 0; oy < minD; oy++) {
+    const res = pick([cands.filter((c) => md(c.x - ox) === 0 && md(c.y - oy) === 0)])
+    if (better(res, best)) best = res
+  }
+  // 3. Ha a tiszta rácsba sem fér be mindenki, a maradék helyeket szabadon keressük.
+  if (best.length < need) {
+    const loose = pick([cands])
+    for (let ox = 0; ox < minD; ox++) for (let oy = 0; oy < minD; oy++) {
+      const res = pick([cands.filter((c) => md(c.x - ox) === 0 && md(c.y - oy) === 0), cands])
       if (better(res, best)) best = res
     }
+    if (better(loose, best)) best = loose
   }
   best.sort((a, b) => a.d - b.d || a.e - b.e)
 
-  // A drop pointok egyenletesen elosztva a játékosok között, a többi hely power szerint.
+  // Drop pointok: azok a rácshelyek, ahonnan a legkisebb az összes város távolsága
+  // a hozzá legközelebbi drop pointig (így a blokk egyes részeinek közepére kerülnek).
   const dropIdx = new Set()
-  for (let i = 0; i < nDrops && i < best.length; i++) dropIdx.add(Math.min(best.length - 1, Math.floor(((i + 0.5) * best.length) / nDrops)))
+  if (nDrops > 0 && best.length) {
+    const k = Math.min(nDrops, best.length)
+    const dist = best.map((a) => best.map((b) => hexDist(a.x, a.y, b.x, b.y)))
+    const total = (set) => best.reduce((s, _, j) => s + (set.includes(j) ? 0 : Math.min(...set.map((i) => dist[i][j]))), 0)
+    let sel = []
+    while (sel.length < k) {
+      let bi = -1, bv = Infinity
+      for (let i = 0; i < best.length; i++) if (!sel.includes(i)) { const v = total([...sel, i]); if (v < bv) { bv = v; bi = i } }
+      sel.push(bi)
+    }
+    for (let improved = true, guard = 0; improved && guard < 50; guard++) {
+      improved = false
+      for (let s = 0; s < sel.length; s++) for (let i = 0; i < best.length; i++) {
+        if (sel.includes(i)) continue
+        const trial = sel.map((v, j) => (j === s ? i : v))
+        if (total(trial) < total(sel)) { sel = trial; improved = true }
+      }
+    }
+    sel.forEach((i) => dropIdx.add(i))
+  }
   let pi = 0, drops = 0
   best.forEach((c, i) => {
     if (dropIdx.has(i)) { S.structures.push({ id: uid(), type: 'drop', x: c.x, y: c.y }); drops++ }
