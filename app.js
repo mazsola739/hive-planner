@@ -122,6 +122,11 @@ function itemColor(it) {
   return it.type ? TYPES[it.type].color : it.inactive ? INACTIVE_COLOR : CITY_COLOR
 }
 const allItems = () => [...S.structures, ...S.players.filter(isPlaced)]
+// Láthatóság típusonként (csak a megjelenítést érinti, az adatot nem)
+const LAYERS = ['hq', 'tower', 'drop', 'city', 'statue', 'mine', 'obstacles']
+let hiddenLayers = new Set(JSON.parse(localStorage.getItem('hive-hidden') || '[]'))
+const layerOf = (it) => it.type || 'city'
+const shownItems = () => allItems().filter((it) => !hiddenLayers.has(layerOf(it)))
 const findItem = (id) => S.structures.find((s) => s.id === id) || S.players.find((p) => p.id === id)
 
 // ---------- Származtatott adatok: terület, ütközések, hibák ----------
@@ -539,7 +544,7 @@ function drawScene(g, w, h, c, opts = {}) {
     const k = key(x, y)
     const [px, py] = toScreen(x, y)
     const shade = Math.abs(x * 31 + y * 17 + ((x * y) & 5)) % 3
-    const o = S.obstacles[k]
+    const o = hiddenLayers.has('obstacles') ? null : S.obstacles[k]
     hexPath(o ? obs[o] : D.terr.has(k) ? terr[shade] : base[shade], px, py, rad)
   }
   base.forEach((p, i) => { g.fillStyle = BASE_COLORS[i]; g.fill(p) })
@@ -564,7 +569,7 @@ function drawScene(g, w, h, c, opts = {}) {
 
   // Épületek alapterülete
   const visible = (px, py) => px > -c.z * 6 && py > -c.z * 6 && px < w + c.z * 6 && py < h + c.z * 6
-  for (const it of allItems()) {
+  for (const it of shownItems()) {
     const hexes = D.fp.get(it.id) || []
     const path = new Path2D()
     for (const [x, y] of hexes) if (inB(x, y)) { const [px, py] = toScreen(x, y); hexPath(path, px, py, rad) }
@@ -630,7 +635,7 @@ function drawScene(g, w, h, c, opts = {}) {
   // Keresési találatok kiemelése (gyűrű, hogy kis nagyításnál is látszódjon)
   for (const id of searchIds) {
     const p = S.players.find((p) => p.id === id)
-    if (!p || !isPlaced(p)) continue
+    if (!p || !isPlaced(p) || hiddenLayers.has('city')) continue
     const [px, py] = toScreen(p.x, p.y)
     g.beginPath()
     g.arc(px, py, Math.max(18, (fpRadius(p) + 1.6) * c.z * 1.6), 0, Math.PI * 2)
@@ -645,7 +650,7 @@ function drawScene(g, w, h, c, opts = {}) {
     g.font = `600 ${fs}px system-ui, Segoe UI, sans-serif`
     g.textAlign = 'center'
     g.textBaseline = 'middle'
-    for (const it of allItems()) {
+    for (const it of shownItems()) {
       const [px, py] = toScreen(it.x, it.y)
       if (!visible(px, py)) continue
       const text = itemLabel(it)
@@ -717,12 +722,12 @@ let down = null
 // Épület a mutató alatt: pontos hex, felirat vagy a közeli kis épület (pl. 1 hexes tower) is számít
 function pickItem(px, py, hx, hy) {
   const exact = D.occ.get(key(hx, hy))
-  if (exact) return exact
+  if (exact && !hiddenLayers.has(layerOf(exact))) return exact
   const fs = Math.max(10, Math.min(16, cam.z * 0.85))
   const showLabels = cam.z >= 5
   if (showLabels) ctx.font = `600 ${fs}px system-ui, Segoe UI, sans-serif`
   let best = null, bestD = Infinity
-  for (const it of allItems()) {
+  for (const it of shownItems()) {
     const [wx, wy] = hexToWorld(it.x, it.y)
     const sx = (wx - cam.x) * cam.z + canvas.clientWidth / 2, sy = (wy - cam.y) * cam.z + canvas.clientHeight / 2
     const d = Math.hypot(px - sx, py - sy)
@@ -1169,6 +1174,36 @@ $('#toggleBorders').onclick = () => {
 }
 syncMapToggles()
 
+// Láthatóság-panel: típusonként ki/be (pl. csak a towerek)
+function renderLayers() {
+  const label = (l) => (l === 'city' ? t('city') : l === 'obstacles' ? t('layerObstacles') : t(TYPES[l].label))
+  const color = (l) => (l === 'city' ? CITY_COLOR : l === 'obstacles' ? OBSTACLES.terrain.color : TYPES[l].color)
+  $('#layers').innerHTML = `<b>${esc(t('layers'))}</b>` + LAYERS.map((l) => `
+    <label class="check"><input type="checkbox" data-layer="${l}"${hiddenLayers.has(l) ? '' : ' checked'}>
+      <i class="dot" style="background:${color(l)}"></i>${esc(label(l))}</label>`).join('') +
+    `<div class="btns"><button data-only="tower">${esc(t('onlyTowers'))}</button><button data-only="">${esc(t('showAll'))}</button></div>`
+  $('#toggleLayers').classList.toggle('on', hiddenLayers.size > 0)
+}
+function setHidden(next) {
+  hiddenLayers = next
+  localStorage.setItem('hive-hidden', JSON.stringify([...hiddenLayers]))
+  renderLayers(); render()
+}
+$('#toggleLayers').onclick = () => { $('#layers').hidden = !$('#layers').hidden; renderLayers() }
+$('#layers').addEventListener('change', (e) => {
+  const l = e.target.dataset.layer
+  if (!l) return
+  const next = new Set(hiddenLayers)
+  e.target.checked ? next.delete(l) : next.add(l)
+  setHidden(next)
+})
+$('#layers').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-only]')
+  if (!b) return
+  setHidden(new Set(b.dataset.only ? LAYERS.filter((l) => l !== b.dataset.only) : []))
+})
+renderLayers()
+
 // ---------- Elnevezett mentések ----------
 let saves = []
 async function loadSaves() {
@@ -1325,6 +1360,7 @@ function setupLang() {
     applyI18n()
     showViewNote()
     if (EDIT) renderSaves()
+    renderLayers()
     if (S) { recompute(); renderPanel(); runSearch(false); render() }
   })
   applyI18n()
