@@ -309,10 +309,27 @@ function autoArrange(withDrops) {
     sel.forEach((i) => dropIdx.add(i))
   }
   let pi = 0, drops = 0
+  const free = []
   best.forEach((c, i) => {
     if (dropIdx.has(i)) { S.structures.push({ id: uid(), type: 'drop', x: c.x, y: c.y }); drops++ }
-    else if (pi < order.length) { const p = order[pi++]; p.x = c.x; p.y = c.y }
+    else free.push(c)
   })
+  // Játékosok power szerint csökkenő sorrendben: mindenki a választott drop pointjához
+  // (vagy ha bármelyik jó, a legközelebbihez) legközelebbi szabad helyet kapja,
+  // így a legerősebbek kerülnek az első sorba.
+  const dropList = S.structures.filter((s) => s.type === 'drop')
+  for (const p of order) {
+    if (!free.length) break
+    const pref = p.dp > 0 && dropList[p.dp - 1] ? [dropList[p.dp - 1]] : dropList
+    const score = (c) => (pref.length ? Math.min(...pref.map((d) => hexDist(c.x, c.y, d.x, d.y))) : c.d)
+    let bi = 0
+    for (let i = 1; i < free.length; i++) {
+      const a = free[i], b = free[bi]
+      if (score(a) < score(b) || (score(a) === score(b) && a.e < b.e)) bi = i
+    }
+    const [c] = free.splice(bi, 1)
+    p.x = c.x; p.y = c.y; pi++
+  }
   changed()
   const left = order.length - pi
   let msg = t('placedSummary', { p: pi, n: order.length }) + (nDrops ? t('placedDrops', { d: drops, n: nDrops }) : '')
@@ -764,18 +781,33 @@ function renderPanel() {
   const q = norm($('#search').value.trim())
   const list = S.players.filter((p) => !q || norm(p.name).includes(q))
   $('#playerCount').textContent = `(${S.players.length})`
+  const addDp = $('#addDp')
+  if (addDp) { const v = Number(addDp.value) | 0; addDp.innerHTML = dpOptions(v) }
   $('#players').innerHTML = list.map((p) => {
     const color = !isPlaced(p) ? '#56635a' : D.invalid.has(p.id) ? INVALID_COLOR : CITY_COLOR
     const xy = isPlaced(p) ? `${p.x}:${p.y}` : esc(t('noPlace'))
     return `<li data-id="${p.id}" class="${p.id === selectedId ? 'selected' : ''}">
       <i class="dot" style="background:${color}"></i>
       <span class="name">${esc(p.name)}</span>
+      ${p.dp ? `<span class="dpb">DP${p.dp}</span>` : ''}
       <span class="pw">${fmtPower(p.power)}</span>
       <span class="xy">${xy}</span>
       ${EDIT ? `<button class="del" title="${esc(t('remove'))}">✕</button>` : ''}
     </li>`
   }).join('')
   renderInfo()
+}
+
+// Drop point választó: 0 = bármelyik, 1.. = DP sorszám.
+function dpOptions(sel = 0) {
+  const n = Math.max(2, S.settings.dropCount | 0, S.structures.filter((s) => s.type === 'drop').length)
+  let h = `<option value="0"${!sel ? ' selected' : ''}>${esc(t('dpAny'))}</option>`
+  for (let i = 1; i <= n; i++) h += `<option value="${i}"${sel === i ? ' selected' : ''}>DP ${i}</option>`
+  return h
+}
+function parseDp(s) {
+  const nums = String(s || '').match(/\d+/g) || []
+  return nums.length === 1 ? Number(nums[0]) : 0
 }
 
 // Felugró doboz a kiválasztott elemről. Szerkesztő módban a city neve és powere itt írható át.
@@ -794,15 +826,18 @@ function renderInfo() {
       <b>${esc(t('city'))}</b> ${where}
       <label>${esc(t('name'))}<input id="infoName" value="${esc(it.name)}"></label>
       <label>${esc(t('power'))}<input id="infoPower" value="${esc(fmtPower(it.power))}" placeholder="12.5M"></label>
+      <label>${esc(t('dpPref'))}<select id="infoDp">${dpOptions(it.dp)}</select></label>
       ${warn}
       <div class="btns"><button id="infoSave" class="primary">${esc(t('save'))}</button><button id="infoUnplace">${esc(t('unplace'))}</button></div>`
     const save = () => {
       const name = $('#infoName').value.trim()
       const power = parsePower($('#infoPower').value)
-      if ((name && name !== it.name) || power !== it.power) {
+      const dp = Number($('#infoDp').value) | 0
+      if ((name && name !== it.name) || power !== it.power || dp !== (it.dp || 0)) {
         pushUndo()
         if (name) it.name = name
         it.power = power
+        it.dp = dp
         changed()
       }
       document.activeElement?.blur()
@@ -877,8 +912,21 @@ $('#autoAll').onclick = () => autoArrange(true)
 $('#autoPlayers').onclick = () => autoArrange(false)
 $('#undo').onclick = undo
 
+function addPlayerFromForm() {
+  const name = $('#addName').value.trim()
+  if (!name) { $('#addName').focus(); return }
+  pushUndo()
+  const p = { id: uid(), name, power: parsePower($('#addPower').value), dp: Number($('#addDp').value) | 0, x: null, y: null }
+  S.players.push(p)
+  $('#addName').value = ''; $('#addPower').value = ''
+  $('#addName').focus()
+  changed()
+}
+$('#addPlayer').onclick = addPlayerFromForm
+;['#addName', '#addPower'].forEach((s) => $(s).addEventListener('keydown', (e) => { if (e.key === 'Enter') addPlayerFromForm() }))
+
 $('#bulk').closest('details').addEventListener('toggle', (e) => {
-  if (e.target.open) $('#bulk').value = S.players.map((p) => `${p.name}; ${fmtPower(p.power)}`).join('\n')
+  if (e.target.open) $('#bulk').value = S.players.map((p) => `${p.name}; ${fmtPower(p.power)}${p.dp ? '; ' + p.dp : ''}`).join('\n')
 })
 $('#bulkApply').onclick = () => {
   const lines = $('#bulk').value.split('\n').map((l) => l.trim()).filter(Boolean)
@@ -892,7 +940,8 @@ $('#bulkApply').onclick = () => {
     seen.add(norm(name))
     const old = byName.get(norm(name))
     const power = parts.length > 1 ? parsePower(parts[1]) : old?.power || 0
-    next.push(old ? { ...old, name, power } : { id: uid(), name, power, x: null, y: null })
+    const dp = parts.length > 2 ? parseDp(parts[2]) : old?.dp || 0
+    next.push(old ? { ...old, name, power, dp } : { id: uid(), name, power, dp, x: null, y: null })
   }
   const removed = S.players.filter((p) => !seen.has(norm(p.name)))
   if (removed.length && !confirm(t('bulkRemoved', { c: removed.length, list: removed.map((p) => p.name).join(', ') }))) return
@@ -1139,7 +1188,7 @@ function normalize(s) {
     settings: st,
     obstacles,
     structures: (s.structures || []).filter((x) => TYPES[x.type]).map((x) => ({ id: x.id || uid(), type: x.type, x: x.x, y: x.y })),
-    players: (s.players || []).map((p) => ({ id: p.id || uid(), name: p.name || '?', power: p.power || 0, x: p.x ?? null, y: p.y ?? null })),
+    players: (s.players || []).map((p) => ({ id: p.id || uid(), name: p.name || '?', power: p.power || 0, dp: Math.max(0, Number(p.dp) | 0), x: p.x ?? null, y: p.y ?? null })),
   }
 }
 

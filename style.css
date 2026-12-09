@@ -74,6 +74,12 @@ table.settings th { text-align: left; color: var(--muted); font-weight: normal; 
 #players li:hover { background: var(--panel2); }
 #players li.selected { background: #2f4a37; }
 #players li .name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#players li .dpb { font-size: 10px; padding: 0 5px; border-radius: 8px; background: #2c6f93; color: #e6f6ff; }
+.add-player { display: flex; gap: 4px; margin-bottom: 6px; }
+.add-player input, .add-player select { min-width: 0; }
+.add-player #addName { flex: 2; }
+.add-player #addPower { flex: 1; }
+.add-player button { padding: 4px 10px; }
 #players li .pw { color: var(--muted); font-size: 12px; }
 #players li .xy { color: var(--muted); font-size: 11px; width: 62px; text-align: right; }
 #players li .del { padding: 0 6px; border: none; background: none; color: var(--muted); }
