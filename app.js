@@ -22,6 +22,7 @@ const TYPES = {
 const OBSTACLES = {
   terrain: { label: 'terrain', color: '#3a3128' },
   resmine: { label: 'resmine', color: '#8e97a3' },
+  foreign: { label: 'foreign', color: '#7a4a5e' },
 }
 const CITY_COLOR = '#8fd46e'
 const INVALID_COLOR = '#e0564f'
@@ -209,11 +210,11 @@ function recompute() {
 // DP-hez legközelebb, 3) a HQ (és mellette a szobor) az egyik oldalra, a DP-k magasságának
 // közepére, 4) a towerek a házak közti kis lukakba, amíg minden le nincs fedve.
 // Az inaktívak nem kerülnek fel.
-function autoHive() {
+function autoHive(opts = {}) {
   const st = S.settings
   const hq = S.structures.find((s) => s.type === 'hq')
-  if (!hq) return toast(t('needHq'))
-  pushUndo()
+  if (!hq) return opts.dry ? null : toast(t('needHq'))
+  if (!opts.dry) pushUndo()
   const R = Math.max(st.cityFootprint, st.types.drop.footprint)
   const step = 2 * R + 1 + st.cityGap
   const nDrops = Math.max(1, st.dropCount | 0)
@@ -222,7 +223,7 @@ function autoHive() {
   for (const p of S.players) p.x = p.y = null
   const statue = S.structures.find((s) => s.type === 'statue')
   const actives = S.players.filter((p) => !p.inactive).sort((a, b) => (b.power || 0) - (a.power || 0))
-  const skipped = S.players.length - actives.length
+  const inactives = S.players.filter((p) => p.inactive).sort((a, b) => (b.power || 0) - (a.power || 0))
 
   // Ami a helyén marad (akadályok, bánya): oda nem építünk.
   const fixed = new Set(Object.keys(S.obstacles))
@@ -259,19 +260,38 @@ function autoHive() {
     for (let x = Math.min(...xs); x >= hqR; x--) {
       if (okFp(x, hy, hqR) && (!statue || okFp(x + hqR + stR + 1, hy, stR))) { hx = x; break }
     }
-    return { dps, cells, hx, hy, ok: cells.length === actives.length && hx !== null }
+    // 5. Inaktívak a HQ másik (bal) oldalára, a HQ-hoz legközelebbi rácspontokra.
+    const inCells = []
+    if (hx !== null && inactives.length) {
+      const occ2 = new Set(occupied)
+      for (const [a, b] of disc(hx, hy, hqR)) occ2.add(key(a, b))
+      if (statue) for (const [a, b] of disc(hx + hqR + stR + 1, hy, stR)) occ2.add(key(a, b))
+      const span2 = Math.ceil(Math.sqrt(inactives.length) * step) + 3 * step
+      const c2 = []
+      for (let x = hx - 1; x >= Math.max(0, hx - span2 - step); x--) {
+        if (md(x - ax)) continue
+        for (let y = hy - span2; y <= hy + span2; y++) {
+          if (md(y - ay)) continue
+          if (!disc(x, y, R).every(([a, b]) => inB(a, b) && !occ2.has(key(a, b)) && !fixed.has(key(a, b)))) continue
+          c2.push({ x, y, d: hexDist(x, y, hx, hy), e: world(x, y, hx, hy) })
+        }
+      }
+      c2.sort((a, b) => a.d - b.d || a.e - b.e)
+      inCells.push(...c2.slice(0, inactives.length))
+    }
+    return { dps, cells, inCells, hx, hy, ok: cells.length === actives.length && hx !== null && inCells.length === inactives.length }
   }
   let ax = oldDrops[0]?.x ?? Math.round(st.mapWidth / 2), ay = oldDrops[0]?.y ?? Math.round(st.mapHeight / 2)
   let L = layout(ax, ay)
   for (let tries = 0; !L.ok && tries < 30; tries++) { ax += step; L = layout(ax, ay) }
-  if (L.hx === null) { undo(); return toast(t('notFit')) }
+  if (L.hx === null) { if (opts.dry) return null; undo(); return toast(t('notFit')) }
   hq.x = L.hx; hq.y = L.hy
   if (statue) { statue.x = L.hx + hqR + stR + 1; statue.y = L.hy }
   recompute()
 
   // 4. Towerek a házak közti lukakba (ahol legalább 3 ház széle találkozik).
   const needed = new Set()
-  for (const c of [...L.cells, ...L.dps.map(([x, y]) => ({ x, y }))]) for (const [a, b] of disc(c.x, c.y, R)) needed.add(key(a, b))
+  for (const c of [...L.cells, ...L.inCells, ...L.dps.map(([x, y]) => ({ x, y }))]) for (const [a, b] of disc(c.x, c.y, R)) needed.add(key(a, b))
   const T = st.types.tower.territory
   const terr = new Set(D.terr)
   const touch = new Set()
@@ -317,7 +337,8 @@ function autoHive() {
   for (const [x, y] of L.dps) S.structures.push({ id: uid(), type: 'drop', x, y })
   recompute()
   const dropList = S.structures.filter((s) => s.type === 'drop')
-  const free = L.cells.filter((c) => disc(c.x, c.y, R).every(([a, b]) => D.terr.has(key(a, b)) && !D.occ.has(key(a, b))))
+  const okCell = (c) => disc(c.x, c.y, R).every(([a, b]) => D.terr.has(key(a, b)) && !D.occ.has(key(a, b)))
+  const free = L.cells.filter(okCell)
   let placed = 0
   for (const p of actives) {
     if (!free.length) break
@@ -329,11 +350,31 @@ function autoHive() {
     const [c] = free.splice(bi, 1)
     p.x = c.x; p.y = c.y; placed++
   }
+  // Inaktívak: power szerint, a HQ-hoz legközelebbi helyre.
+  const freeIn = L.inCells.filter(okCell)
+  for (const p of inactives) {
+    if (!freeIn.length) break
+    const c = freeIn.shift()
+    p.x = c.x; p.y = c.y; placed++
+  }
+  if (opts.dry) {
+    const xs = [], ys = []
+    for (const it of allItems()) { xs.push(it.x); ys.push(it.y) }
+    return { w: Math.max(...xs) - Math.min(...xs) + 1, h: Math.max(...ys) - Math.min(...ys) + 1, towers: S.structures.filter((s) => s.type === 'tower').length }
+  }
   changed()
-  let msg = t('placedSummary', { p: placed, n: actives.length }) + t('placedDrops', { d: dropList.length, n: nDrops })
-  if (skipped) msg += '\n' + t('inactiveSkipped', { c: skipped })
-  if (placed < actives.length) msg += '\n' + t('notFit')
+  let msg = t('placedSummary', { p: placed, n: S.players.length }) + t('placedDrops', { d: dropList.length, n: nDrops })
+  if (placed < S.players.length) msg += '\n' + t('notFit')
   toast(msg)
+}
+
+// Helyigény: próbaképp felépíti a hive-ot (mentés nélkül), és megmondja, mekkora hely kell.
+function hiveSize() {
+  const saved = JSON.stringify(S)
+  let r = null
+  try { r = autoHive({ dry: true }) } finally { S = normalize(JSON.parse(saved)); recompute(); render() }
+  if (!r) return toast(t('needHq'))
+  toast(t('sizeNeed', { w: r.w, h: r.h, t: r.towers }))
 }
 
 function autoArrange(withDrops) {
@@ -563,7 +604,7 @@ function drawScene(g, w, h, c, opts = {}) {
   // Alap hexek, terület, akadályok — színenként egy útvonal (gyors).
   const base = BASE_COLORS.map(() => new Path2D())
   const terr = TERR_COLORS.map(() => new Path2D())
-  const obs = { terrain: new Path2D(), resmine: new Path2D() }
+  const obs = Object.fromEntries(Object.keys(OBSTACLES).map((k) => [k, new Path2D()]))
   for (let y = r0; y <= r1; y++) for (let x = c0; x <= c1; x++) {
     const k = key(x, y)
     const [px, py] = toScreen(x, y)
@@ -659,7 +700,7 @@ function drawScene(g, w, h, c, opts = {}) {
   // Keresési találatok kiemelése (gyűrű, hogy kis nagyításnál is látszódjon)
   for (const id of searchIds) {
     const p = S.players.find((p) => p.id === id)
-    if (!p || !isPlaced(p) || hiddenLayers.has('city')) continue
+    if (!p || !isPlaced(p)) continue
     const [px, py] = toScreen(p.x, p.y)
     g.beginPath()
     g.arc(px, py, Math.max(18, (fpRadius(p) + 1.6) * c.z * 1.6), 0, Math.PI * 2)
@@ -926,8 +967,9 @@ function renderPanel() {
     return `<li data-id="${p.id}" class="${p.id === selectedId ? 'selected' : ''}">
       <i class="dot" style="background:${color}"></i>
       <span class="name">${esc(p.name)}</span>
-      ${p.inactive ? `<span class="inb">${esc(t('inactive'))}</span>` : ''}
-      ${p.dp ? `<span class="dpb">DP${p.dp}</span>` : ''}
+      ${EDIT ? `<label class="act" title="${esc(t('active'))}"><input type="checkbox" class="lp-act"${p.inactive ? '' : ' checked'}></label>
+      <select class="lp-dp" title="${esc(t('dpPref'))}">${dpOptions(p.dp || 0)}</select>`
+      : `${p.inactive ? `<span class="inb">${esc(t('inactive'))}</span>` : ''}${p.dp ? `<span class="dpb">DP${p.dp}</span>` : ''}`}
       <span class="pw">${fmtPower(p.power)}</span>
       <span class="xy">${xy}</span>
       ${EDIT ? `<button class="del" title="${esc(t('remove'))}">✕</button>` : ''}
@@ -996,9 +1038,18 @@ function renderInfo() {
   box.innerHTML = `<b>${esc(itemLabel(it))}</b><br>${esc(sub)}<br>${where}${ov}${warn}`
 }
 
+$('#players').addEventListener('change', (e) => {
+  const li = e.target.closest('li')
+  const p = li && S.players.find((p) => p.id === li.dataset.id)
+  if (!p) return
+  pushUndo()
+  if (e.target.classList.contains('lp-dp')) p.dp = Number(e.target.value) | 0
+  if (e.target.classList.contains('lp-act')) p.inactive = !e.target.checked
+  changed()
+})
 $('#players').addEventListener('click', (e) => {
   const li = e.target.closest('li')
-  if (!li) return
+  if (!li || e.target.closest('select, label.act')) return
   const p = S.players.find((p) => p.id === li.dataset.id)
   if (!p) return
   if (e.target.closest('.del')) {
@@ -1052,6 +1103,7 @@ $('#findHq').onclick = () => {
 
 $('#autoAll').onclick = () => autoArrange(true)
 $('#autoPlayers').onclick = () => autoArrange(false)
+$('#hiveSize').onclick = () => hiveSize()
 $('#undo').onclick = undo
 
 function addPlayerFromForm() {

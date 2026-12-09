@@ -15,6 +15,7 @@
   --mine: #d9853b;
   --terrain: #3a3128;
   --resmine: #8e97a3;
+  --foreign: #7a4a5e;
 }
 
 * { box-sizing: border-box; }
@@ -130,3 +131,5 @@ label.check { display: flex; align-items: center; gap: 6px; margin-top: 6px; cur
 #layers label.check { display: flex; align-items: center; gap: 8px; cursor: pointer; }
 #layers .btns { display: flex; gap: 6px; margin-top: 4px; }
 #layers .btns button { flex: 1; font-size: 12px; padding: 4px 6px; }
+#players .lp-dp { font-size: 11px; padding: 1px 2px; max-width: 74px; }
+#players label.act { display: inline-flex; align-items: center; cursor: pointer; }
