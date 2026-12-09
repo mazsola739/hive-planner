@@ -656,12 +656,13 @@ function drawScene(g, w, h, c, opts = {}) {
   for (const it of shownItems()) {
     const hexes = D.fp.get(it.id) || []
     const path = new Path2D()
-    for (const [x, y] of hexes) if (inB(x, y)) { const [px, py] = toScreen(x, y); hexPath(path, px, py, rad) }
+    // Rés nélkül (teljes méretű hexek), hogy egy épület egy foltnak látszódjon
+    for (const [x, y] of hexes) if (inB(x, y)) { const [px, py] = toScreen(x, y); hexPath(path, px, py, c.z * 1.03) }
     g.fillStyle = D.invalid.has(it.id) ? INVALID_COLOR : itemColor(it)
     g.fill(path)
     if (c.z >= 3) {
-      g.lineWidth = Math.max(1.2, c.z * 0.12)
-      g.strokeStyle = 'rgba(10, 12, 10, 0.9)'
+      g.lineWidth = Math.max(1.5, c.z * 0.2)
+      g.strokeStyle = '#0b0d0b'
       g.stroke(edgesOf(new Set(hexes.map(([x, y]) => key(x, y))), toScreen, c.z))
     }
     if (it.id === selectedId || searchIds.has(it.id)) {
@@ -720,13 +721,13 @@ function drawScene(g, w, h, c, opts = {}) {
   const selSrc = selectedId && D.sources.find((s) => s.id === selectedId)
   if (selSrc) {
     const own = new Set(territoryHexes(selSrc.x, selSrc.y, S.settings.types[selSrc.type].territory).filter(([x, y]) => inB(x, y)).map(([x, y]) => key(x, y)))
-    const fill = new Path2D()
-    for (const k of own) { const [x, y] = unkey(k); const [px, py] = toScreen(x, y); if (visible(px, py)) hexPath(fill, px, py, rad) }
-    g.globalAlpha = 0.28
-    g.fillStyle = itemColor(selSrc)
-    g.fill(fill)
-    g.globalAlpha = 1
-    g.lineWidth = Math.max(2.5, c.z * 0.22)
+    // Minden más elsötétül, a terület világos marad, vastag fehér kerettel
+    const shade = new Path2D()
+    shade.rect(0, 0, w, h)
+    for (const k of own) { const [x, y] = unkey(k); const [px, py] = toScreen(x, y); if (visible(px, py)) hexPath(shade, px, py, c.z) }
+    g.fillStyle = 'rgba(0, 0, 0, 0.55)'
+    g.fill(shade, 'evenodd')
+    g.lineWidth = Math.max(3, c.z * 0.4)
     g.strokeStyle = '#ffffff'
     g.stroke(edgesOf(own, toScreen, c.z, visible))
   }
