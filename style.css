@@ -116,3 +116,5 @@ body:not(.edit) .edit-only { display: none !important; }
 .swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; vertical-align: -1px; background: linear-gradient(135deg, #b49be8 50%, #3fd1b5 50%); }
 .overlap-info { margin-top: 4px; color: #f0d68a; font-size: 13px; }
 label.check { display: flex; align-items: center; gap: 6px; margin-top: 6px; cursor: pointer; }
+#zoom button.toggle { opacity: .5; }
+#zoom button.toggle.on { opacity: 1; border-color: #e8c77a; }

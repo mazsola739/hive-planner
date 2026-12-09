@@ -45,7 +45,8 @@ let EDIT = false
 let tool = 'move'
 let selectedId = null
 let hover = null
-let showOverlap = localStorage.getItem('hive-overlap') !== '0'
+let showOverlap = localStorage.getItem('hive-overlap') !== '0' // területek halvány színezése
+let showBorders = localStorage.getItem('hive-borders') !== '0' // HQ/tower területek saját színű körvonala
 let searchIds = new Set()
 const undoStack = []
 const cam = { x: 0, y: 0, z: 14 }
@@ -330,7 +331,7 @@ function render() {
       canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr)
     }
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
-    drawScene(ctx, w, h, cam, { hover: EDIT ? hover : null, live: true, tint: showOverlap })
+    drawScene(ctx, w, h, cam, { hover: EDIT ? hover : null, live: true, tint: showOverlap, borders: showBorders })
   })
 }
 
@@ -419,6 +420,32 @@ function drawScene(g, w, h, c, opts = {}) {
   g.lineWidth = Math.max(1.5, c.z * 0.13)
   g.strokeStyle = '#fff1c4'
   g.stroke(outline)
+
+  // HQ/tower területek saját színű körvonala: látszik, hol ér véget az egyes towerek területe
+  if (opts.borders) {
+    g.lineWidth = Math.max(1.2, c.z * 0.11)
+    g.setLineDash([Math.max(4, c.z * 0.5), Math.max(3, c.z * 0.3)])
+    for (const src of D.sources) {
+      const own = new Set(territoryHexes(src.x, src.y, S.settings.types[src.type].territory).map(([x, y]) => key(x, y)))
+      const path = new Path2D()
+      for (const k of own) {
+        const [x, y] = unkey(k)
+        if (!inB(x, y)) continue
+        const [px, py] = toScreen(x, y)
+        if (!visible(px, py)) continue
+        const [q, r] = toAx(x, y)
+        for (let i = 0; i < 6; i++) {
+          if (own.has(key(...fromAx(q + EDGE_DIRS[i][0], r + EDGE_DIRS[i][1])))) continue
+          const a = CORNERS[i], b = CORNERS[(i + 1) % 6]
+          path.moveTo(px + a[0] * c.z, py + a[1] * c.z)
+          path.lineTo(px + b[0] * c.z, py + b[1] * c.z)
+        }
+      }
+      g.strokeStyle = itemColor(src)
+      g.stroke(path)
+    }
+    g.setLineDash([])
+  }
 
   // Térkép széle
   g.lineWidth = 2
@@ -911,12 +938,22 @@ $('#importFile').addEventListener('change', async (e) => {
   e.target.value = ''
 })
 
-$('#showOverlap').checked = showOverlap
-$('#showOverlap').addEventListener('change', (e) => {
-  showOverlap = e.target.checked
+// Térkép-gombok: színezés és körvonalak ki/be
+function syncMapToggles() {
+  $('#toggleTint').classList.toggle('on', showOverlap)
+  $('#toggleBorders').classList.toggle('on', showBorders)
+}
+$('#toggleTint').onclick = () => {
+  showOverlap = !showOverlap
   localStorage.setItem('hive-overlap', showOverlap ? '1' : '0')
-  render()
-})
+  syncMapToggles(); render()
+}
+$('#toggleBorders').onclick = () => {
+  showBorders = !showBorders
+  localStorage.setItem('hive-borders', showBorders ? '1' : '0')
+  syncMapToggles(); render()
+}
+syncMapToggles()
 
 // ---------- Elnevezett mentések ----------
 let saves = []
