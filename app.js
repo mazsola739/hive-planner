@@ -25,6 +25,7 @@ const OBSTACLES = {
 }
 const CITY_COLOR = '#8fd46e'
 const INVALID_COLOR = '#e0564f'
+const INACTIVE_COLOR = '#a7a2bd'
 // Minden tower saját színt kap (sorrend szerint), a területe halványan ezzel színeződik
 const TOWER_COLORS = ['#b49be8', '#e06bd8', '#3fd1b5', '#ff7a6b', '#7f8cff', '#c4e05a', '#ffd36b', '#9be0ff']
 const TINT_ALPHA = 0.2
@@ -118,7 +119,7 @@ function itemColor(it) {
     const i = S.structures.filter((s) => s.type === 'tower').indexOf(it)
     return TOWER_COLORS[Math.max(0, i) % TOWER_COLORS.length]
   }
-  return it.type ? TYPES[it.type].color : CITY_COLOR
+  return it.type ? TYPES[it.type].color : it.inactive ? INACTIVE_COLOR : CITY_COLOR
 }
 const allItems = () => [...S.structures, ...S.players.filter(isPlaced)]
 const findItem = (id) => S.structures.find((s) => s.id === id) || S.players.find((p) => p.id === id)
@@ -208,7 +209,8 @@ function autoArrange(withDrops) {
 
   const st = S.settings
   const nDrops = withDrops ? Math.max(0, st.dropCount | 0) : 0
-  const order = [...S.players].sort((a, b) => (b.power || 0) - (a.power || 0))
+  // Aktívak power szerint elöl, az inaktívak a végén (ők a DP-től legtávolabbi helyeket kapják).
+  const order = [...S.players].sort((a, b) => (a.inactive ? 1 : 0) - (b.inactive ? 1 : 0) || (b.power || 0) - (a.power || 0))
   const need = order.length + nDrops
   const R = Math.max(st.cityFootprint, nDrops ? st.types.drop.footprint : 0)
   const blocked = new Set([...D.occ.keys(), ...Object.keys(S.obstacles)])
@@ -321,7 +323,8 @@ function autoArrange(withDrops) {
   for (const p of order) {
     if (!free.length) break
     const pref = p.dp > 0 && dropList[p.dp - 1] ? [dropList[p.dp - 1]] : dropList
-    const score = (c) => (pref.length ? Math.min(...pref.map((d) => hexDist(c.x, c.y, d.x, d.y))) : c.d)
+    const near = (c) => (pref.length ? Math.min(...pref.map((d) => hexDist(c.x, c.y, d.x, d.y))) : c.d)
+    const score = p.inactive ? (c) => -near(c) : near
     let bi = 0
     for (let i = 1; i < free.length; i++) {
       const a = free[i], b = free[bi]
@@ -784,11 +787,12 @@ function renderPanel() {
   const addDp = $('#addDp')
   if (addDp) { const v = Number(addDp.value) | 0; addDp.innerHTML = dpOptions(v) }
   $('#players').innerHTML = list.map((p) => {
-    const color = !isPlaced(p) ? '#56635a' : D.invalid.has(p.id) ? INVALID_COLOR : CITY_COLOR
+    const color = !isPlaced(p) ? '#56635a' : D.invalid.has(p.id) ? INVALID_COLOR : p.inactive ? INACTIVE_COLOR : CITY_COLOR
     const xy = isPlaced(p) ? `${p.x}:${p.y}` : esc(t('noPlace'))
     return `<li data-id="${p.id}" class="${p.id === selectedId ? 'selected' : ''}">
       <i class="dot" style="background:${color}"></i>
       <span class="name">${esc(p.name)}</span>
+      ${p.inactive ? `<span class="inb">${esc(t('inactive'))}</span>` : ''}
       ${p.dp ? `<span class="dpb">DP${p.dp}</span>` : ''}
       <span class="pw">${fmtPower(p.power)}</span>
       <span class="xy">${xy}</span>
@@ -827,23 +831,27 @@ function renderInfo() {
       <label>${esc(t('name'))}<input id="infoName" value="${esc(it.name)}"></label>
       <label>${esc(t('power'))}<input id="infoPower" value="${esc(fmtPower(it.power))}" placeholder="12.5M"></label>
       <label>${esc(t('dpPref'))}<select id="infoDp">${dpOptions(it.dp)}</select></label>
+      <label class="check"><input type="checkbox" id="infoInactive"${it.inactive ? ' checked' : ''}> ${esc(t('inactive'))}</label>
       ${warn}
       <div class="btns"><button id="infoSave" class="primary">${esc(t('save'))}</button><button id="infoUnplace">${esc(t('unplace'))}</button></div>`
     const save = () => {
       const name = $('#infoName').value.trim()
       const power = parsePower($('#infoPower').value)
       const dp = Number($('#infoDp').value) | 0
-      if ((name && name !== it.name) || power !== it.power || dp !== (it.dp || 0)) {
+      const inactive = $('#infoInactive').checked
+      if ((name && name !== it.name) || power !== it.power || dp !== (it.dp || 0) || inactive !== !!it.inactive) {
         pushUndo()
         if (name) it.name = name
         it.power = power
         it.dp = dp
+        it.inactive = inactive
         changed()
       }
       document.activeElement?.blur()
       renderInfo()
     }
     $('#infoSave').onclick = save
+    $('#infoInactive').onchange = save
     box.querySelectorAll('input').forEach((i) => i.addEventListener('keydown', (e) => { if (e.key === 'Enter') save() }))
     $('#infoUnplace').onclick = () => { pushUndo(); removeItem(it); changed() }
     return
@@ -926,7 +934,7 @@ $('#addPlayer').onclick = addPlayerFromForm
 ;['#addName', '#addPower'].forEach((s) => $(s).addEventListener('keydown', (e) => { if (e.key === 'Enter') addPlayerFromForm() }))
 
 $('#bulk').closest('details').addEventListener('toggle', (e) => {
-  if (e.target.open) $('#bulk').value = S.players.map((p) => `${p.name}; ${fmtPower(p.power)}${p.dp ? '; ' + p.dp : ''}`).join('\n')
+  if (e.target.open) $('#bulk').value = S.players.map((p) => [p.name, fmtPower(p.power), ...(p.dp || p.inactive ? [p.dp || ''] : []), ...(p.inactive ? [t('inactive').toLowerCase()] : [])].join('; ')).join('\n')
 })
 $('#bulkApply').onclick = () => {
   const lines = $('#bulk').value.split('\n').map((l) => l.trim()).filter(Boolean)
@@ -941,7 +949,8 @@ $('#bulkApply').onclick = () => {
     const old = byName.get(norm(name))
     const power = parts.length > 1 ? parsePower(parts[1]) : old?.power || 0
     const dp = parts.length > 2 ? parseDp(parts[2]) : old?.dp || 0
-    next.push(old ? { ...old, name, power, dp } : { id: uid(), name, power, dp, x: null, y: null })
+    const inactive = parts.length > 2 ? parts.slice(2).some((x) => /inakt|inact|pasif|tidak/i.test(x)) : !!old?.inactive
+    next.push(old ? { ...old, name, power, dp, inactive } : { id: uid(), name, power, dp, inactive, x: null, y: null })
   }
   const removed = S.players.filter((p) => !seen.has(norm(p.name)))
   if (removed.length && !confirm(t('bulkRemoved', { c: removed.length, list: removed.map((p) => p.name).join(', ') }))) return
@@ -1188,7 +1197,7 @@ function normalize(s) {
     settings: st,
     obstacles,
     structures: (s.structures || []).filter((x) => TYPES[x.type]).map((x) => ({ id: x.id || uid(), type: x.type, x: x.x, y: x.y })),
-    players: (s.players || []).map((p) => ({ id: p.id || uid(), name: p.name || '?', power: p.power || 0, dp: Math.max(0, Number(p.dp) | 0), x: p.x ?? null, y: p.y ?? null })),
+    players: (s.players || []).map((p) => ({ id: p.id || uid(), name: p.name || '?', power: p.power || 0, dp: Math.max(0, Number(p.dp) | 0), inactive: !!p.inactive, x: p.x ?? null, y: p.y ?? null })),
   }
 }
 

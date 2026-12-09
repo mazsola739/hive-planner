@@ -124,3 +124,4 @@ body:not(.edit) .edit-only { display: none !important; }
 label.check { display: flex; align-items: center; gap: 6px; margin-top: 6px; cursor: pointer; }
 #zoom button.toggle { opacity: .5; }
 #zoom button.toggle.on { opacity: 1; border-color: #e8c77a; }
+#players li .inb { font-size: 10px; padding: 0 5px; border-radius: 8px; background: #4a465c; color: #d9d5ec; }
