@@ -20,14 +20,17 @@ const TYPES = {
   mine: { label: 'mine', short: 'mineShort', color: '#d9853b', inside: true, single: true, footprint: 2, territory: 0 },
 }
 const OBSTACLES = {
-  terrain: { label: 'terrain', color: '#6e5e48' },
+  terrain: { label: 'terrain', color: '#3a3128' },
   resmine: { label: 'resmine', color: '#8e97a3' },
 }
 const CITY_COLOR = '#8fd46e'
 const INVALID_COLOR = '#e0564f'
-const OVERLAP_COLOR = 'rgba(255, 176, 64, 0.62)'
-const BASE_COLORS = ['#2c553a', '#31603f', '#284e35']
-const TERR_COLORS = ['#4b8352', '#53905b', '#46794d']
+// Minden tower saját színt kap (sorrend szerint), a területe halványan ezzel színeződik
+const TOWER_COLORS = ['#b49be8', '#e06bd8', '#3fd1b5', '#ff7a6b', '#7f8cff', '#c4e05a', '#ffd36b', '#9be0ff']
+const TINT_ALPHA = 0.2
+// Semleges sivatagi talaj: kívül sötétebb homok, a lefedett terület világosabb
+const BASE_COLORS = ['#5b5040', '#625645', '#54493a']
+const TERR_COLORS = ['#a8946c', '#b09b72', '#9e8a63']
 
 function defaultSettings() {
   const types = {}
@@ -37,7 +40,7 @@ function defaultSettings() {
 
 // ---------- Állapot ----------
 let S = null // mentett állapot
-let D = { terr: new Set(), invalid: new Map(), fp: new Map(), occ: new Map(), overlap: new Set(), overlapOf: new Map() } // származtatott
+let D = { terr: new Set(), invalid: new Map(), fp: new Map(), occ: new Map(), overlap: new Set(), overlapOf: new Map(), sources: [] } // származtatott
 let EDIT = false
 let tool = 'move'
 let selectedId = null
@@ -109,7 +112,13 @@ function itemLabel(it) {
   }
   return t(TYPES[it.type].short)
 }
-const itemColor = (it) => (it.type ? TYPES[it.type].color : CITY_COLOR)
+function itemColor(it) {
+  if (it.type === 'tower') {
+    const i = S.structures.filter((s) => s.type === 'tower').indexOf(it)
+    return TOWER_COLORS[Math.max(0, i) % TOWER_COLORS.length]
+  }
+  return it.type ? TYPES[it.type].color : CITY_COLOR
+}
 const allItems = () => [...S.structures, ...S.players.filter(isPlaced)]
 const findItem = (id) => S.structures.find((s) => s.id === id) || S.players.find((p) => p.id === id)
 
@@ -184,7 +193,7 @@ function recompute() {
     for (const [x, y] of territoryHexes(s.x, s.y, st.types[s.type].territory)) if (overlap.has(key(x, y))) n++
     overlapOf.set(s.id, n)
   }
-  D = { terr, invalid, fp, occ, overlap, overlapOf }
+  D = { terr, invalid, fp, occ, overlap, overlapOf, sources }
 }
 
 // ---------- Automatikus elrendezés ----------
@@ -321,7 +330,7 @@ function render() {
       canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr)
     }
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
-    drawScene(ctx, w, h, cam, { hover: EDIT ? hover : null, live: true, overlap: EDIT && showOverlap })
+    drawScene(ctx, w, h, cam, { hover: EDIT ? hover : null, live: true, tint: showOverlap })
   })
 }
 
@@ -337,7 +346,7 @@ function drawScene(g, w, h, c, opts = {}) {
   const sy = (wy) => (wy - c.y) * c.z + h / 2
   const toScreen = (x, y) => { const [wx, wy] = hexToWorld(x, y); return [sx(wx), sy(wy)] }
 
-  g.fillStyle = '#0f1511'
+  g.fillStyle = '#17140f'
   g.fillRect(0, 0, w, h)
 
   const wx0 = c.x - w / 2 / c.z, wx1 = c.x + w / 2 / c.z
@@ -359,15 +368,21 @@ function drawScene(g, w, h, c, opts = {}) {
   }
   base.forEach((p, i) => { g.fillStyle = BASE_COLORS[i]; g.fill(p) })
   terr.forEach((p, i) => { g.fillStyle = TERR_COLORS[i]; g.fill(p) })
-  if (opts.overlap && D.overlap.size) {
-    // Átfedés: sárgás árnyalat a dupla lefedett hexeken
-    const ov = new Path2D()
-    for (let y = r0; y <= r1; y++) for (let x = c0; x <= c1; x++) {
-      const k = key(x, y)
-      if (D.overlap.has(k) && !S.obstacles[k]) { const [px, py] = toScreen(x, y); hexPath(ov, px, py, rad) }
+  if (opts.tint) {
+    // Területek halvány színezése forrásonként: ahol kettő vagy több fedi egymást,
+    // a színek összeadódnak, így az átfedés eltérő, kevert színnel látszik.
+    g.globalAlpha = TINT_ALPHA
+    for (const src of D.sources) {
+      const path = new Path2D()
+      for (const [x, y] of territoryHexes(src.x, src.y, S.settings.types[src.type].territory)) {
+        if (x < c0 || x > c1 || y < r0 || y > r1 || !inB(x, y) || S.obstacles[key(x, y)]) continue
+        const [px, py] = toScreen(x, y)
+        hexPath(path, px, py, rad)
+      }
+      g.fillStyle = itemColor(src)
+      g.fill(path)
     }
-    g.fillStyle = OVERLAP_COLOR
-    g.fill(ov)
+    g.globalAlpha = 1
   }
   for (const [k, p] of Object.entries(obs)) { g.fillStyle = OBSTACLES[k].color; g.fill(p) }
 
@@ -402,12 +417,12 @@ function drawScene(g, w, h, c, opts = {}) {
     }
   }
   g.lineWidth = Math.max(1.5, c.z * 0.13)
-  g.strokeStyle = '#a9f2b4'
+  g.strokeStyle = '#fff1c4'
   g.stroke(outline)
 
   // Térkép széle
   g.lineWidth = 2
-  g.strokeStyle = '#55665a'
+  g.strokeStyle = '#7a6c55'
   g.strokeRect(sx(-1), sy(-SQRT3 / 2), (1.5 * W + 0.5) * c.z, (H + 0.5) * SQRT3 * c.z)
 
   // Keresési találatok kiemelése (gyűrű, hogy kis nagyításnál is látszódjon)
@@ -722,7 +737,7 @@ function renderInfo() {
   }
   const sub = it.type ? t(TYPES[it.type].label) : t('city') + (it.power ? ' · ' + fmtPower(it.power) : '')
   const ov = EDIT && D.overlapOf.has(it.id)
-    ? `<div class="overlap-info"><i class="swatch"></i>${esc(t('overlapInfo', { n: D.overlapOf.get(it.id) }))}</div>` : ''
+    ? `<div class="overlap-info"><i class="swatch" style="background:${itemColor(it)}"></i>${esc(t('overlapInfo', { n: D.overlapOf.get(it.id) }))}</div>` : ''
   box.innerHTML = `<b>${esc(itemLabel(it))}</b><br>${esc(sub)}<br>${where}${ov}${warn}`
 }
 
@@ -980,7 +995,7 @@ $('#png').onclick = () => {
   const off = document.createElement('canvas')
   off.width = w; off.height = h + header
   const g = off.getContext('2d')
-  g.fillStyle = '#141a16'
+  g.fillStyle = '#17140f'
   g.fillRect(0, 0, w, header)
   g.translate(0, header)
   drawScene(g, w, h, { x: (b.minX + b.maxX) / 2, y: (b.minY + b.maxY) / 2, z }, { labels: true })
