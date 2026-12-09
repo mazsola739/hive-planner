@@ -36,7 +36,7 @@ const TERR_COLORS = ['#a8946c', '#b09b72', '#9e8a63']
 function defaultSettings() {
   const types = {}
   for (const [t, v] of Object.entries(TYPES)) types[t] = { footprint: v.footprint, territory: v.territory }
-  return { mapWidth: 120, mapHeight: 120, cityFootprint: 1, cityGap: 0, dropCount: 2, blockRows: 6, territoryShape: 'square', types }
+  return { mapWidth: 120, mapHeight: 120, cityFootprint: 1, cityGap: 0, dropCount: 2, territoryShape: 'square', types }
 }
 
 // ---------- Állapot ----------
@@ -204,131 +204,155 @@ function recompute() {
 }
 
 // ---------- Automatikus elrendezés ----------
-// Alap minta: a városok egyetlen tömör blokkban, a HQ (és a szobor helye) jobb oldalán,
-// egyenes függőleges oszlopokban; a sorok száma beállítható, a blokk oszlopokkal bővül.
-// A towereket szabályos rácsban a blokkba teszi úgy, hogy mindent lefedjenek.
-function buildBlock(hq, need, R, blocked) {
+// Teljes építés (alap): 1) a drop pointok (egymás alatt, 3 sornyira), 2) köréjük az aktív
+// játékosok házai egyenes oszloprácsban, minden irányban egyenletesen, a legerősebbek a
+// DP-hez legközelebb, 3) a HQ (és mellette a szobor) az egyik oldalra, a DP-k magasságának
+// közepére, 4) a towerek a házak közti kis lukakba, amíg minden le nincs fedve.
+// Az inaktívak nem kerülnek fel.
+function autoHive() {
   const st = S.settings
+  const hq = S.structures.find((s) => s.type === 'hq')
+  if (!hq) return toast(t('needHq'))
+  pushUndo()
+  const R = Math.max(st.cityFootprint, st.types.drop.footprint)
   const step = 2 * R + 1 + st.cityGap
-  const rows = Math.max(1, st.blockRows | 0 || 6)
-  const bx0 = hq.x + st.types.hq.footprint + 3 + R + 1
-  const by0 = hq.y - Math.ceil(((rows - 1) * step) / 2)
-  const [hx, hy] = hexToWorld(hq.x, hq.y)
+  const nDrops = Math.max(1, st.dropCount | 0)
+  const oldDrops = S.structures.filter((s) => s.type === 'drop')
+  S.structures = S.structures.filter((s) => s.type !== 'drop' && s.type !== 'tower')
+  for (const p of S.players) p.x = p.y = null
+  const statue = S.structures.find((s) => s.type === 'statue')
+  const actives = S.players.filter((p) => !p.inactive).sort((a, b) => (b.power || 0) - (a.power || 0))
+  const skipped = S.players.length - actives.length
+
+  // Ami a helyén marad (akadályok, bánya): oda nem építünk.
+  const fixed = new Set(Object.keys(S.obstacles))
+  for (const s of S.structures) if (s !== hq && s !== statue) for (const [a, b] of disc(s.x, s.y, st.types[s.type].footprint)) fixed.add(key(a, b))
+  const hqR = st.types.hq.footprint, stR = statue ? st.types.statue.footprint : 0
+  const world = (x, y, x2, y2) => { const [a, b] = hexToWorld(x, y), [c, d] = hexToWorld(x2, y2); return Math.hypot(a - c, b - d) }
+
+  const layout = (ax, ay) => {
+    // 1. Drop pointok: párban, egy oszlopban; DP 1 lent, DP 2 fölötte 3 sorral. További párok jobbra.
+    const dps = []
+    for (let i = 0; i < nDrops; i++) dps.push([ax + Math.floor(i / 2) * 4 * step, i % 2 === 0 ? ay : ay - 3 * step])
+    const dpKeys = new Set(dps.map(([x, y]) => key(x, y)))
+    // 2. Házak: rácspontok a DP-k körül, a legközelebbiek
+    const md = (v) => ((v % step) + step) % step
+    const span = Math.ceil(Math.sqrt(actives.length + nDrops) * step) + 3 * step
+    const xs = dps.map((d) => d[0]), ys = dps.map((d) => d[1])
+    const cands = []
+    for (let x = Math.min(...xs) - span; x <= Math.max(...xs) + span; x++) {
+      if (md(x - ax)) continue
+      for (let y = Math.min(...ys) - span; y <= Math.max(...ys) + span; y++) {
+        if (md(y - ay) || dpKeys.has(key(x, y))) continue
+        if (!disc(x, y, R).every(([a, b]) => inB(a, b) && !fixed.has(key(a, b)))) continue
+        cands.push({ x, y, d: Math.min(...dps.map(([u, v]) => hexDist(x, y, u, v))), e: Math.min(...dps.map(([u, v]) => world(x, y, u, v))) })
+      }
+    }
+    cands.sort((a, b) => a.d - b.d || a.e - b.e)
+    const cells = cands.slice(0, actives.length)
+    // 3. HQ balra, a DP-k magasságának közepén; a szobor közvetlenül mellette.
+    const occupied = new Set()
+    for (const c of [...cells, ...dps.map(([x, y]) => ({ x, y }))]) for (const [a, b] of disc(c.x, c.y, R)) occupied.add(key(a, b))
+    const hy = Math.round(ys.reduce((s, v) => s + v, 0) / ys.length)
+    const okFp = (x, y, r) => disc(x, y, r).every(([a, b]) => inB(a, b) && !occupied.has(key(a, b)) && !fixed.has(key(a, b)))
+    let hx = null
+    for (let x = Math.min(...xs); x >= hqR; x--) {
+      if (okFp(x, hy, hqR) && (!statue || okFp(x + hqR + stR + 1, hy, stR))) { hx = x; break }
+    }
+    return { dps, cells, hx, hy, ok: cells.length === actives.length && hx !== null }
+  }
+  let ax = oldDrops[0]?.x ?? Math.round(st.mapWidth / 2), ay = oldDrops[0]?.y ?? Math.round(st.mapHeight / 2)
+  let L = layout(ax, ay)
+  for (let tries = 0; !L.ok && tries < 30; tries++) { ax += step; L = layout(ax, ay) }
+  if (L.hx === null) { undo(); return toast(t('notFit')) }
+  hq.x = L.hx; hq.y = L.hy
+  if (statue) { statue.x = L.hx + hqR + stR + 1; statue.y = L.hy }
+  recompute()
+
+  // 4. Towerek a házak közti lukakba (ahol legalább 3 ház széle találkozik).
+  const needed = new Set()
+  for (const c of [...L.cells, ...L.dps.map(([x, y]) => ({ x, y }))]) for (const [a, b] of disc(c.x, c.y, R)) needed.add(key(a, b))
   const T = st.types.tower.territory
-
-  // Rácshelyek oszloponként (felülről lefelé), amíg mindenki el nem fér.
-  const makeCells = (towerHex) => {
-    const free = (x, y) => disc(x, y, R).every(([a, b]) => inB(a, b) && !blocked.has(key(a, b)) && !towerHex.has(key(a, b)))
-    const cells = []
-    for (let i = 0; cells.length < need; i++) {
-      const x = bx0 + i * step
-      if (x + R >= st.mapWidth) break
-      for (let j = 0; j < rows && cells.length < need; j++) {
-        const y = by0 + j * step
-        if (!free(x, y)) continue
-        const [wx, wy] = hexToWorld(x, y)
-        cells.push({ x, y, d: hexDist(x, y, hq.x, hq.y), e: Math.hypot(wx - hx, wy - hy) })
-      }
+  const terr = new Set(D.terr)
+  const touch = new Set()
+  const addTouch = (k) => { const [a, b] = unkey(k); for (const [c, d] of disc(a, b, 1)) touch.add(key(c, d)) }
+  terr.forEach(addTouch)
+  const unc = new Set([...needed].filter((k) => !terr.has(k)))
+  const holes = []
+  const nx = [...needed].map(unkey)
+  for (let x = Math.min(...nx.map((h) => h[0])) - 1; x <= Math.max(...nx.map((h) => h[0])) + 1; x++)
+    for (let y = Math.min(...nx.map((h) => h[1])) - 1; y <= Math.max(...nx.map((h) => h[1])) + 1; y++) {
+      const k = key(x, y)
+      if (!inB(x, y) || needed.has(k) || fixed.has(k) || D.occ.has(k)) continue
+      if (disc(x, y, 1).filter(([a, b]) => needed.has(key(a, b))).length >= 3) holes.push([x, y])
     }
-    return cells
-  }
-  const neededOf = (cells) => {
-    const n = new Set()
-    for (const c of cells) for (const [a, b] of disc(c.x, c.y, R)) n.add(key(a, b))
-    return n
-  }
-  // Towerek szabályos rácsban: balról jobbra oszlopsávokban, azon belül fentről lefelé,
-  // mindegyik pontosan a még lefedetlen rész szélére illesztve.
-  const placeTowers = (needed) => {
-    const unc = [...needed].filter((k) => !D.terr.has(k)).map(unkey)
-    if (!unc.length) return []
-    const x0 = Math.min(...unc.map((h) => h[0])), x1 = Math.max(...unc.map((h) => h[0]))
-    const towers = []
-    for (let cx = x0 + T; cx - T <= x1; cx += 2 * T + 1) {
-      const col = unc.filter(([a]) => Math.abs(a - cx) <= T)
-      if (!col.length) continue
-      const yy0 = Math.min(...col.map((h) => h[1])), yy1 = Math.max(...col.map((h) => h[1]))
-      // A tower teteje mindig cy - (T - 1); így a sávok hézag nélkül illeszkednek.
-      for (let cy = yy0 + T - 1; cy - (T - 1) <= yy1; cy += 2 * T - 1) {
-        const tx = Math.min(st.mapWidth - 1, cx)
-        if (inB(tx, cy) && !blocked.has(key(tx, cy))) towers.push([tx, cy])
-      }
+  const used = new Set()
+  while (unc.size) {
+    let best = null, bg = 0
+    for (const [x, y] of holes) {
+      if (used.has(key(x, y))) continue
+      const area = territoryHexes(x, y, T)
+      let gain = 0
+      for (const [a, b] of area) if (unc.has(key(a, b))) gain++
+      if (gain < bg || gain === 0) continue
+      if (gain === bg && best && hexDist(x, y, hq.x, hq.y) >= hexDist(best[0], best[1], hq.x, hq.y)) continue
+      if (!area.some(([a, b]) => touch.has(key(a, b)))) continue
+      bg = gain; best = [x, y, area]
     }
-    return towers
+    if (!best) break
+    const [x, y, area] = best
+    used.add(key(x, y))
+    S.structures.push({ id: uid(), type: 'tower', x, y })
+    for (const [a, b] of area) { const k = key(a, b); if (!inB(a, b)) continue; terr.add(k); addTouch(k); unc.delete(k) }
   }
-
-  let towers = [], cells = []
-  for (let iter = 0; iter < 8; iter++) {
-    cells = makeCells(new Set(towers.map(([x, y]) => key(x, y))))
-    const next = placeTowers(neededOf(cells))
-    const same = next.length === towers.length && next.every(([x, y], i) => towers[i][0] === x && towers[i][1] === y)
-    towers = next
-    if (same) break
-  }
-  if (!cells.length) return null
-  cells = makeCells(new Set(towers.map(([x, y]) => key(x, y))))
-  const needed = neededOf(cells)
-  for (const [x, y] of towers) S.structures.push({ id: uid(), type: 'tower', x, y })
-
-  // Fölösleges towerek kiszedése: amelyik nélkül is minden le van fedve, és a lánc ép marad.
+  // Fölösleges towerek ki (ha nélkülük is minden le van fedve és a lánc ép).
   const coveredAll = () => { recompute(); return D.invalid.size === 0 && [...needed].every((k) => D.terr.has(k)) }
   for (const tw of S.structures.filter((s) => s.type === 'tower').reverse()) {
     S.structures = S.structures.filter((s) => s !== tw)
     if (!coveredAll()) S.structures.push(tw)
   }
   recompute()
-  const out = cells.filter((c) => disc(c.x, c.y, R).every(([a, b]) => D.terr.has(key(a, b)) && !D.occ.has(key(a, b))))
 
-  // Drop pointok fix helyen, mint a mintában: a blokk 3. oszlopában egymás alatt,
-  // 3 sor (9 hex) távolságra; felül a DP 2, alatta a DP 1. További párok 4 oszloponként.
-  const nD = Math.max(0, st.dropCount | 0)
-  const mid = (rows - 1) / 2
-  const upper = Math.max(0, Math.round(mid - 1.5)), lower = Math.min(rows - 1, upper + 3)
-  for (let i = 0; i < nD; i++) {
-    const p = Math.floor(i / 2)
-    const tx = bx0 + (2 + 4 * p) * step
-    const row = nD === 1 ? Math.round(mid) : i % 2 === 0 ? lower : upper
-    const ty = by0 + row * step
-    let c = out.find((o) => o.x === tx && o.y === ty && !o.drop)
-    if (!c) {
-      const free = out.filter((o) => !o.drop)
-      if (!free.length) break
-      c = free.reduce((m, o) => (hexDist(o.x, o.y, tx, ty) < hexDist(m.x, m.y, tx, ty) ? o : m))
-    }
-    c.drop = i + 1
+  // Drop pointok és játékosok: a legerősebb választ először, a saját DP-jéhez legközelebbi helyet.
+  for (const [x, y] of L.dps) S.structures.push({ id: uid(), type: 'drop', x, y })
+  recompute()
+  const dropList = S.structures.filter((s) => s.type === 'drop')
+  const free = L.cells.filter((c) => disc(c.x, c.y, R).every(([a, b]) => D.terr.has(key(a, b)) && !D.occ.has(key(a, b))))
+  let placed = 0
+  for (const p of actives) {
+    if (!free.length) break
+    const pref = p.dp > 0 && dropList[p.dp - 1] ? [dropList[p.dp - 1]] : dropList
+    const sc = (c) => Math.min(...pref.map((d) => hexDist(c.x, c.y, d.x, d.y)))
+    const se = (c) => Math.min(...pref.map((d) => world(c.x, c.y, d.x, d.y)))
+    let bi = 0
+    for (let i = 1; i < free.length; i++) if (sc(free[i]) < sc(free[bi]) || (sc(free[i]) === sc(free[bi]) && se(free[i]) < se(free[bi]))) bi = i
+    const [c] = free.splice(bi, 1)
+    p.x = c.x; p.y = c.y; placed++
   }
-  return out
+  changed()
+  let msg = t('placedSummary', { p: placed, n: actives.length }) + t('placedDrops', { d: dropList.length, n: nDrops })
+  if (skipped) msg += '\n' + t('inactiveSkipped', { c: skipped })
+  if (placed < actives.length) msg += '\n' + t('notFit')
+  toast(msg)
 }
 
 function autoArrange(withDrops) {
   const hq = S.structures.find((s) => s.type === 'hq')
   if (!hq) return toast(t('needHq'))
+  if (withDrops) return autoHive()
   pushUndo()
-  // Teljes elrendezésnél a towereket is újra a program teszi le a blokkhoz.
-  if (withDrops) {
-    S.structures = S.structures.filter((s) => s.type !== 'drop' && s.type !== 'tower')
-    // Ha a blokk kilógna a térképről, a HQ-t (és a mellette álló szobrot) balra toljuk.
-    const st = S.settings, Rc = Math.max(st.cityFootprint, st.types.drop.footprint)
-    const step = 2 * Rc + 1 + st.cityGap, rows = Math.max(1, st.blockRows | 0 || 6)
-    const cols = Math.ceil((S.players.length + Math.max(0, st.dropCount | 0)) / rows) + 2 // + ráhagyás a towerek miatt kimaradó helyekre
-    const lastX = hq.x + st.types.hq.footprint + 3 + Rc + 1 + (cols - 1) * step + Rc
-    const shift = Math.min(lastX - (st.mapWidth - 1), hq.x - st.types.hq.footprint - st.types.hq.territory)
-    if (shift > 0) {
-      for (const s of S.structures) if (s === hq || (s.type === 'statue' && hexDist(s.x, s.y, hq.x, hq.y) <= 8)) s.x -= shift
-    }
-  }
   for (const p of S.players) p.x = p.y = null
   recompute()
 
   const st = S.settings
   const nDrops = withDrops ? Math.max(0, st.dropCount | 0) : 0
   // Aktívak power szerint elöl, az inaktívak a végén (ők a DP-től legtávolabbi helyeket kapják).
-  const order = [...S.players].sort((a, b) => (a.inactive ? 1 : 0) - (b.inactive ? 1 : 0) || (b.power || 0) - (a.power || 0))
+  const order = S.players.filter((p) => !p.inactive).sort((a, b) => (b.power || 0) - (a.power || 0))
   const need = order.length + nDrops
   const R = Math.max(st.cityFootprint, nDrops ? st.types.drop.footprint : 0)
   const blocked = new Set([...D.occ.keys(), ...Object.keys(S.obstacles)])
   const [hx, hy] = hexToWorld(hq.x, hq.y)
-  const blockBest = withDrops ? buildBlock(hq, need, R, blocked) : null
+  const blockBest = null
 
   // Jelölt középpontok: a teljes alapterület a lefedett területen, szabad hexeken.
   const cands = []
