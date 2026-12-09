@@ -25,6 +25,7 @@ const OBSTACLES = {
 }
 const CITY_COLOR = '#8fd46e'
 const INVALID_COLOR = '#e0564f'
+const OVERLAP_COLOR = 'rgba(255, 176, 64, 0.62)'
 const BASE_COLORS = ['#2c553a', '#31603f', '#284e35']
 const TERR_COLORS = ['#4b8352', '#53905b', '#46794d']
 
@@ -36,11 +37,12 @@ function defaultSettings() {
 
 // ---------- Állapot ----------
 let S = null // mentett állapot
-let D = { terr: new Set(), invalid: new Map(), fp: new Map(), occ: new Map() } // származtatott
+let D = { terr: new Set(), invalid: new Map(), fp: new Map(), occ: new Map(), overlap: new Set(), overlapOf: new Map() } // származtatott
 let EDIT = false
 let tool = 'move'
 let selectedId = null
 let hover = null
+let showOverlap = localStorage.getItem('hive-overlap') !== '0'
 let searchIds = new Set()
 const undoStack = []
 const cam = { x: 0, y: 0, z: 14 }
@@ -115,9 +117,17 @@ const findItem = (id) => S.structures.find((s) => s.id === id) || S.players.find
 function recompute() {
   const st = S.settings
   const terr = new Set(), invalid = new Map(), fp = new Map(), occ = new Map()
+  const cover = new Map() // hex → hány HQ/tower fedi le
+  const sources = []
   const bad = (it, msg) => { if (!invalid.has(it.id)) invalid.set(it.id, msg) }
   const addTerr = (s) => {
-    for (const [x, y] of territoryHexes(s.x, s.y, st.types[s.type].territory)) if (inB(x, y)) terr.add(key(x, y))
+    sources.push(s)
+    for (const [x, y] of territoryHexes(s.x, s.y, st.types[s.type].territory)) {
+      if (!inB(x, y)) continue
+      const k = key(x, y)
+      terr.add(k)
+      cover.set(k, (cover.get(k) || 0) + 1)
+    }
   }
 
   // Terület: HQ, majd azok a towerek, amelyek saját területe hozzáér (vagy rálóg) a már
@@ -166,7 +176,15 @@ function recompute() {
       if (hexDist(a.x, a.y, b.x, b.y) < minD) { bad(a, t('errTooClose', { n: b.name })); bad(b, t('errTooClose', { n: a.name })) }
     }
   }
-  D = { terr, invalid, fp, occ }
+  // Átfedés: a több HQ/tower által is lefedett hexek, és forrásonként hány ilyen van
+  const overlap = new Set([...cover].filter(([, n]) => n > 1).map(([k]) => k))
+  const overlapOf = new Map()
+  for (const s of sources) {
+    let n = 0
+    for (const [x, y] of territoryHexes(s.x, s.y, st.types[s.type].territory)) if (overlap.has(key(x, y))) n++
+    overlapOf.set(s.id, n)
+  }
+  D = { terr, invalid, fp, occ, overlap, overlapOf }
 }
 
 // ---------- Automatikus elrendezés ----------
@@ -258,8 +276,8 @@ function removeItem(it) {
   else it.x = it.y = null
   if (selectedId === it.id) selectedId = null
 }
-function placeAt(t, x, y) {
-  if (t === 'city') {
+function placeAt(kind, x, y) {
+  if (kind === 'city') {
     let p = S.players.find((p) => p.id === selectedId && !isPlaced(p)) || S.players.find((p) => !isPlaced(p))
     if (!p) {
       // Nincs elhelyezetlen játékos: újat hozunk létre, a nevét a felugró dobozban lehet átírni.
@@ -269,11 +287,11 @@ function placeAt(t, x, y) {
     p.x = x; p.y = y
     return p
   }
-  if (TYPES[t].single) {
-    const existing = S.structures.find((s) => s.type === t)
+  if (TYPES[kind].single) {
+    const existing = S.structures.find((s) => s.type === kind)
     if (existing) { existing.x = x; existing.y = y; return existing }
   }
-  const s = { id: uid(), type: t, x, y }
+  const s = { id: uid(), type: kind, x, y }
   S.structures.push(s)
   return s
 }
@@ -303,7 +321,7 @@ function render() {
       canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr)
     }
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
-    drawScene(ctx, w, h, cam, { hover: EDIT ? hover : null, live: true })
+    drawScene(ctx, w, h, cam, { hover: EDIT ? hover : null, live: true, overlap: EDIT && showOverlap })
   })
 }
 
@@ -341,6 +359,16 @@ function drawScene(g, w, h, c, opts = {}) {
   }
   base.forEach((p, i) => { g.fillStyle = BASE_COLORS[i]; g.fill(p) })
   terr.forEach((p, i) => { g.fillStyle = TERR_COLORS[i]; g.fill(p) })
+  if (opts.overlap && D.overlap.size) {
+    // Átfedés: sárgás árnyalat a dupla lefedett hexeken
+    const ov = new Path2D()
+    for (let y = r0; y <= r1; y++) for (let x = c0; x <= c1; x++) {
+      const k = key(x, y)
+      if (D.overlap.has(k) && !S.obstacles[k]) { const [px, py] = toScreen(x, y); hexPath(ov, px, py, rad) }
+    }
+    g.fillStyle = OVERLAP_COLOR
+    g.fill(ov)
+  }
   for (const [k, p] of Object.entries(obs)) { g.fillStyle = OBSTACLES[k].color; g.fill(p) }
 
   // Épületek alapterülete
@@ -505,7 +533,7 @@ canvas.addEventListener('pointerdown', (e) => {
   if (pointers.size > 2) return
 
   const [hx, hy] = screenToHex(e.offsetX, e.offsetY)
-  const it = pickItem(e.offsetX, e.offsetY, hx, hy)
+  const it = tool === 'move' ? pickItem(e.offsetX, e.offsetY, hx, hy) : D.occ.get(key(hx, hy))
   down ={ x: e.offsetX, y: e.offsetY, item: it, moved: false }
   const pan = () => ({ mode: 'pan', sx: e.offsetX, sy: e.offsetY, cx: cam.x, cy: cam.y })
 
@@ -635,6 +663,7 @@ function renderPanel() {
   const count = (type) => S.structures.filter((s) => s.type === type).length
   $('#stats').innerHTML = `
     <div><span>${esc(t('statTerr'))}</span><b>${D.terr.size} ${esc(t('hex'))}</b></div>
+    ${EDIT ? `<div class="overlap-stat"><span><i class="swatch"></i>${esc(t('statOverlap'))}</span><b>${D.overlap.size} ${esc(t('hex'))}</b></div>` : ''}
     <div><span>${esc(t('statPlaced'))}</span><b>${placed} / ${S.players.length}</b></div>
     <div><span>${esc(t('statTowers'))}</span><b>${count('tower')} / ${count('drop')}</b></div>
     ${EDIT && invalidCount ? `<div style="color:#ff8b82"><span>${esc(t('statInvalid'))}</span><b>${invalidCount}</b></div>` : ''}`
@@ -692,7 +721,9 @@ function renderInfo() {
     return
   }
   const sub = it.type ? t(TYPES[it.type].label) : t('city') + (it.power ? ' · ' + fmtPower(it.power) : '')
-  box.innerHTML = `<b>${esc(itemLabel(it))}</b><br>${esc(sub)}<br>${where}${warn}`
+  const ov = EDIT && D.overlapOf.has(it.id)
+    ? `<div class="overlap-info"><i class="swatch"></i>${esc(t('overlapInfo', { n: D.overlapOf.get(it.id) }))}</div>` : ''
+  box.innerHTML = `<b>${esc(itemLabel(it))}</b><br>${esc(sub)}<br>${where}${ov}${warn}`
 }
 
 $('#players').addEventListener('click', (e) => {
@@ -863,6 +894,13 @@ $('#importFile').addEventListener('change', async (e) => {
     fitView()
   } catch (err) { toast(t('badFile', { e: err.message })) }
   e.target.value = ''
+})
+
+$('#showOverlap').checked = showOverlap
+$('#showOverlap').addEventListener('change', (e) => {
+  showOverlap = e.target.checked
+  localStorage.setItem('hive-overlap', showOverlap ? '1' : '0')
+  render()
 })
 
 // ---------- Elnevezett mentések ----------
