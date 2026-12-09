@@ -331,7 +331,7 @@ function render() {
       canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr)
     }
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
-    drawScene(ctx, w, h, cam, { hover: EDIT ? hover : null, live: true, tint: showOverlap, borders: showBorders })
+    if (S) drawScene(ctx, w, h, cam, { hover: EDIT ? hover : null, live: true, tint: showOverlap, borders: showBorders })
   })
 }
 
