@@ -907,9 +907,20 @@ function setupLang() {
     LANG = sel.value
     localStorage.setItem('hive-lang', LANG)
     applyI18n()
+    showViewNote()
     if (S) { recompute(); renderPanel(); runSearch(false); render() }
   })
   applyI18n()
+}
+
+// Nézet módban kiírjuk, hogy itt nem lehet szerkeszteni. Ha a saját gépen nyitották meg
+// szerver nélkül (pl. dupla klikk az index.html-re), azt is, hogyan indul a szerkesztő.
+function showViewNote() {
+  const note = $('#viewNote')
+  const local = location.protocol === 'file:' || ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname)
+  note.hidden = EDIT
+  note.classList.toggle('local', local)
+  note.innerHTML = local ? t('viewOnlyLocal') : esc(t('viewOnly'))
 }
 
 async function init() {
@@ -922,6 +933,7 @@ async function init() {
     } catch { EDIT = false }
   }
   document.body.classList.toggle('edit', EDIT)
+  showViewNote()
 
   let data = null
   try {

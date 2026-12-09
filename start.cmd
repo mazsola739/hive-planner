@@ -1,4 +1,5 @@
 @echo off
+title Hive Planner
 cd /d "%~dp0"
-start "" http://localhost:5620
-node server.js
+node server.js --open
+if errorlevel 1 pause

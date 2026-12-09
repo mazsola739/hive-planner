@@ -92,6 +92,30 @@ const server = http.createServer(async (req, res) => {
   }
 })
 
+const URL_ = `http://localhost:${PORT}`
+const OPEN = process.argv.includes('--open')
+
+function openBrowser() {
+  if (!OPEN) return
+  const cmd = process.platform === 'win32' ? ['cmd', ['/c', 'start', '', URL_]]
+    : process.platform === 'darwin' ? ['open', [URL_]] : ['xdg-open', [URL_]]
+  execFile(cmd[0], cmd[1], () => {})
+}
+
+server.on('error', (err) => {
+  if (err.code === 'EADDRINUSE') {
+    // Már fut egy szerkesztő: csak megnyitjuk az oldalt.
+    console.log(`A szerkesztő már fut: ${URL_}`)
+    openBrowser()
+    setTimeout(() => process.exit(0), 1500)
+  } else {
+    console.error(err)
+    process.exit(1)
+  }
+})
+
 server.listen(PORT, '127.0.0.1', () => {
-  console.log(`Hive Planner szerkesztő: http://localhost:${PORT}`)
+  console.log(`Hive Planner szerkesztő: ${URL_}`)
+  console.log('Ezt az ablakot hagyd nyitva, amíg szerkesztesz.')
+  openBrowser()
 })
