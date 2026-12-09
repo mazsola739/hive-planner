@@ -581,6 +581,7 @@ canvas.addEventListener('pointerdown', (e) => {
 
   if (e.button === 2) {
     if (EDIT && it) { pushUndo(); removeItem(it); changed() }
+    else if (EDIT && S.obstacles[key(hx, hy)]) { pushUndo(); delete S.obstacles[key(hx, hy)]; changed() }
     return
   }
   if (e.button === 1 || !EDIT) { drag = pan(); canvas.classList.add('dragging'); return }
@@ -808,12 +809,12 @@ $('#search').addEventListener('keydown', (e) => { if (e.key === 'Enter') runSear
 
 function setTool(name) {
   tool = name
-  $$('#tools button').forEach((b) => b.classList.toggle('active', b.dataset.tool === name))
+  $$('[data-tool]').forEach((b) => b.classList.toggle('active', b.dataset.tool === name))
   canvas.classList.toggle('paint', name !== 'move')
   $('#brushRow').style.display = name === 'erase' || OBSTACLES[name] ? '' : 'none'
   render()
 }
-$('#tools').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) setTool(b.dataset.tool) })
+$$('.tools').forEach((el) => el.addEventListener('click', (e) => { const b = e.target.closest('[data-tool]'); if (b) setTool(b.dataset.tool) }))
 
 $('#zoomIn').onclick = () => zoomAt(canvas.clientWidth / 2, canvas.clientHeight / 2, 1.3)
 $('#zoomOut').onclick = () => zoomAt(canvas.clientWidth / 2, canvas.clientHeight / 2, 1 / 1.3)
