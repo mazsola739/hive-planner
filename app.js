@@ -36,7 +36,7 @@ const TERR_COLORS = ['#a8946c', '#b09b72', '#9e8a63']
 function defaultSettings() {
   const types = {}
   for (const [t, v] of Object.entries(TYPES)) types[t] = { footprint: v.footprint, territory: v.territory }
-  return { mapWidth: 120, mapHeight: 120, cityFootprint: 1, cityGap: 0, dropCount: 2, territoryShape: 'square', types }
+  return { mapWidth: 120, mapHeight: 120, cityFootprint: 1, cityGap: 0, dropCount: 2, blockRows: 6, territoryShape: 'square', types }
 }
 
 // ---------- Állapot ----------
@@ -199,11 +199,99 @@ function recompute() {
 }
 
 // ---------- Automatikus elrendezés ----------
+// Alap minta: a városok egyetlen tömör blokkban, a HQ (és a szobor helye) jobb oldalán,
+// egyenes függőleges oszlopokban; a sorok száma beállítható, a blokk oszlopokkal bővül.
+// A towereket szabályos rácsban a blokkba teszi úgy, hogy mindent lefedjenek.
+function buildBlock(hq, need, R, blocked) {
+  const st = S.settings
+  const step = 2 * R + 1 + st.cityGap
+  const rows = Math.max(1, st.blockRows | 0 || 6)
+  const bx0 = hq.x + st.types.hq.footprint + 3 + R + 1
+  const by0 = hq.y - Math.ceil(((rows - 1) * step) / 2)
+  const [hx, hy] = hexToWorld(hq.x, hq.y)
+  const T = st.types.tower.territory
+
+  // Rácshelyek oszloponként (felülről lefelé), amíg mindenki el nem fér.
+  const makeCells = (towerHex) => {
+    const free = (x, y) => disc(x, y, R).every(([a, b]) => inB(a, b) && !blocked.has(key(a, b)) && !towerHex.has(key(a, b)))
+    const cells = []
+    for (let i = 0; cells.length < need; i++) {
+      const x = bx0 + i * step
+      if (x + R >= st.mapWidth) break
+      for (let j = 0; j < rows && cells.length < need; j++) {
+        const y = by0 + j * step
+        if (!free(x, y)) continue
+        const [wx, wy] = hexToWorld(x, y)
+        cells.push({ x, y, d: hexDist(x, y, hq.x, hq.y), e: Math.hypot(wx - hx, wy - hy) })
+      }
+    }
+    return cells
+  }
+  const neededOf = (cells) => {
+    const n = new Set()
+    for (const c of cells) for (const [a, b] of disc(c.x, c.y, R)) n.add(key(a, b))
+    return n
+  }
+  // Towerek szabályos rácsban: balról jobbra oszlopsávokban, azon belül fentről lefelé,
+  // mindegyik pontosan a még lefedetlen rész szélére illesztve.
+  const placeTowers = (needed) => {
+    const unc = [...needed].filter((k) => !D.terr.has(k)).map(unkey)
+    if (!unc.length) return []
+    const x0 = Math.min(...unc.map((h) => h[0])), x1 = Math.max(...unc.map((h) => h[0]))
+    const towers = []
+    for (let cx = x0 + T; cx - T <= x1; cx += 2 * T + 1) {
+      const col = unc.filter(([a]) => Math.abs(a - cx) <= T)
+      if (!col.length) continue
+      const yy0 = Math.min(...col.map((h) => h[1])), yy1 = Math.max(...col.map((h) => h[1]))
+      // A tower teteje mindig cy - (T - 1); így a sávok hézag nélkül illeszkednek.
+      for (let cy = yy0 + T - 1; cy - (T - 1) <= yy1; cy += 2 * T - 1) {
+        const tx = Math.min(st.mapWidth - 1, cx)
+        if (inB(tx, cy) && !blocked.has(key(tx, cy))) towers.push([tx, cy])
+      }
+    }
+    return towers
+  }
+
+  let towers = [], cells = []
+  for (let iter = 0; iter < 8; iter++) {
+    cells = makeCells(new Set(towers.map(([x, y]) => key(x, y))))
+    const next = placeTowers(neededOf(cells))
+    const same = next.length === towers.length && next.every(([x, y], i) => towers[i][0] === x && towers[i][1] === y)
+    towers = next
+    if (same) break
+  }
+  if (!cells.length) return null
+  cells = makeCells(new Set(towers.map(([x, y]) => key(x, y))))
+  const needed = neededOf(cells)
+  for (const [x, y] of towers) S.structures.push({ id: uid(), type: 'tower', x, y })
+
+  // Fölösleges towerek kiszedése: amelyik nélkül is minden le van fedve, és a lánc ép marad.
+  const coveredAll = () => { recompute(); return D.invalid.size === 0 && [...needed].every((k) => D.terr.has(k)) }
+  for (const tw of S.structures.filter((s) => s.type === 'tower').reverse()) {
+    S.structures = S.structures.filter((s) => s !== tw)
+    if (!coveredAll()) S.structures.push(tw)
+  }
+  recompute()
+  return cells.filter((c) => disc(c.x, c.y, R).every(([a, b]) => D.terr.has(key(a, b)) && !D.occ.has(key(a, b))))
+}
+
 function autoArrange(withDrops) {
   const hq = S.structures.find((s) => s.type === 'hq')
   if (!hq) return toast(t('needHq'))
   pushUndo()
-  if (withDrops) S.structures = S.structures.filter((s) => s.type !== 'drop')
+  // Teljes elrendezésnél a towereket is újra a program teszi le a blokkhoz.
+  if (withDrops) {
+    S.structures = S.structures.filter((s) => s.type !== 'drop' && s.type !== 'tower')
+    // Ha a blokk kilógna a térképről, a HQ-t (és a mellette álló szobrot) balra toljuk.
+    const st = S.settings, Rc = Math.max(st.cityFootprint, st.types.drop.footprint)
+    const step = 2 * Rc + 1 + st.cityGap, rows = Math.max(1, st.blockRows | 0 || 6)
+    const cols = Math.ceil((S.players.length + Math.max(0, st.dropCount | 0)) / rows) + 2 // + ráhagyás a towerek miatt kimaradó helyekre
+    const lastX = hq.x + st.types.hq.footprint + 3 + Rc + 1 + (cols - 1) * step + Rc
+    const shift = Math.min(lastX - (st.mapWidth - 1), hq.x - st.types.hq.footprint - st.types.hq.territory)
+    if (shift > 0) {
+      for (const s of S.structures) if (s === hq || (s.type === 'statue' && hexDist(s.x, s.y, hq.x, hq.y) <= 8)) s.x -= shift
+    }
+  }
   for (const p of S.players) p.x = p.y = null
   recompute()
 
@@ -215,6 +303,7 @@ function autoArrange(withDrops) {
   const R = Math.max(st.cityFootprint, nDrops ? st.types.drop.footprint : 0)
   const blocked = new Set([...D.occ.keys(), ...Object.keys(S.obstacles)])
   const [hx, hy] = hexToWorld(hq.x, hq.y)
+  const blockBest = withDrops ? buildBlock(hq, need, R, blocked) : null
 
   // Jelölt középpontok: a teljes alapterület a lefedett területen, szabad hexeken.
   const cands = []
@@ -242,7 +331,7 @@ function autoArrange(withDrops) {
   // Sorokba-oszlopokba rendezett rács: oszlop- és sortávolság is minD (alapból 3),
   // ahogy a játékban szokás. A rács eltolásai közül a HQ-hoz legközelebbi nyer.
   const md = (a) => ((a % minD) + minD) % minD
-  let best = []
+  let best = blockBest || []
   // 1. Tömör téglalap-blokk (oszlopok × sorok) a HQ-hoz a lehető legközelebb.
   const candAt = new Map(cands.map((c) => [key(c.x, c.y), c]))
   const shapes = []
@@ -251,7 +340,7 @@ function autoArrange(withDrops) {
     if (Math.max(c, r) <= 2 * Math.min(c, r) + 1) shapes.push([c, r])
   }
   let rect = null
-  for (const [cw, rh] of shapes) for (let ox = 0; ox < minD; ox++) for (let oy = 0; oy < minD; oy++) {
+  if (!blockBest) for (const [cw, rh] of shapes) for (let ox = 0; ox < minD; ox++) for (let oy = 0; oy < minD; oy++) {
     for (let x0 = ox; x0 + (cw - 1) * minD < st.mapWidth; x0 += minD) {
       const cx = x0 + ((cw - 1) * minD) / 2
       if (Math.abs(cx - hq.x) > 40) continue
@@ -273,7 +362,7 @@ function autoArrange(withDrops) {
   if (rect) best = rect.cells.sort((a, b) => a.e - b.e).slice(0, need)
   // 2. Ha nincs ilyen blokk: a rács (egyenes, párhuzamos oszlopok) összes pontja a HQ körül.
   //    Rácson kívülre soha nem rakunk; aki nem fér el, kimarad (több tower kell).
-  if (best.length < need) for (let ox = 0; ox < minD; ox++) for (let oy = 0; oy < minD; oy++) {
+  if (!blockBest && best.length < need) for (let ox = 0; ox < minD; ox++) for (let oy = 0; oy < minD; oy++) {
     const res = pick([cands.filter((c) => md(c.x - ox) === 0 && md(c.y - oy) === 0)])
     if (better(res, best)) best = res
   }
