@@ -20,7 +20,7 @@ pl. `.../hive-planner/?p=Rika`.
 | Épület         | Alapterület       | Terület             | Hová kerülhet          |
 | -------------- | ----------------- | ------------------- | ---------------------- |
 | HQ             | 19 hex (sugár 2)  | igen                | bárhová                |
-| Alliance tower | 1 hex             | igen                | lefedett területre     |
+| Alliance tower | 1 hex             | igen                | bárhová, ha a területe hozzáér a meglévőhöz |
 | Drop point     | 7 hex             | –                   | csak lefedett területre |
 | Player city    | 7 hex             | –                   | csak lefedett területre |
 | Szobor         | 7 hex             | –                   | csak lefedett területre |

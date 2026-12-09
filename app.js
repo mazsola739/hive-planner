@@ -52,9 +52,9 @@ const isPlaced = (p) => p.x != null && p.y != null
 const norm = (s) => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase()
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c])
 
-// ---------- Hexa matematika (hegyes tetejű, "odd-r" eltolt sorok) ----------
-const toAx = (x, y) => [x - ((y - (y & 1)) >> 1), y]
-const fromAx = (q, r) => [q + ((r - (r & 1)) >> 1), r]
+// ---------- Hexa matematika (lapos tetejű, mint a játékban; "odd-q": a páratlan oszlopok fél hexszel lejjebb) ----------
+const toAx = (x, y) => [x, y - ((x - (x & 1)) >> 1)]
+const fromAx = (q, r) => [q, r + ((q - (q & 1)) >> 1)]
 function hexDist(x1, y1, x2, y2) {
   const [q1, r1] = toAx(x1, y1), [q2, r2] = toAx(x2, y2)
   const dq = q1 - q2, dr = r1 - r2
@@ -75,19 +75,19 @@ function territoryHexes(x, y, R) {
   return out
 }
 const inB = (x, y) => x >= 0 && y >= 0 && x < S.settings.mapWidth && y < S.settings.mapHeight
-const hexToWorld = (x, y) => [SQRT3 * (x + 0.5 * (y & 1)), 1.5 * y]
+const hexToWorld = (x, y) => [1.5 * x, SQRT3 * (y + 0.5 * (x & 1))]
 function worldToHex(wx, wy) {
-  const q = (SQRT3 / 3) * wx - wy / 3, r = (2 / 3) * wy, s = -q - r
+  const q = (2 / 3) * wx, r = -wx / 3 + (SQRT3 / 3) * wy, s = -q - r
   let rq = Math.round(q), rr = Math.round(r), rs = Math.round(s)
   const dq = Math.abs(rq - q), dr = Math.abs(rr - r), ds = Math.abs(rs - s)
   if (dq > dr && dq > ds) rq = -rr - rs
   else if (dr > ds) rr = -rq - rs
   return fromAx(rq, rr)
 }
-// a 6 él irányai (axiális) a sarok-sorrendhez igazítva: K, DK, DNy, Ny, ÉNy, ÉK
+// a 6 él irányai (axiális) a sarok-sorrendhez igazítva: DK, D, DNy, ÉNy, É, ÉK
 const EDGE_DIRS = [[1, 0], [0, 1], [-1, 1], [-1, 0], [0, -1], [1, -1]]
 const CORNERS = [0, 1, 2, 3, 4, 5].map((i) => {
-  const a = ((60 * i - 30) * Math.PI) / 180
+  const a = ((60 * i) * Math.PI) / 180
   return [Math.cos(a), Math.sin(a)]
 })
 
@@ -114,15 +114,24 @@ function recompute() {
     for (const [x, y] of territoryHexes(s.x, s.y, st.types[s.type].territory)) if (inB(x, y)) terr.add(key(x, y))
   }
 
-  // Terület: HQ, majd azok a towerek, amelyek már lefedett területen állnak (láncolhatók).
+  // Terület: HQ, majd azok a towerek, amelyek saját területe hozzáér (vagy rálóg) a már
+  // meglévő területre. A tower így a területen kívül is állhat, ha a területek összeérnek.
   const hq = S.structures.find((s) => s.type === 'hq')
   if (hq) addTerr(hq)
+  const touches = (tw) => {
+    for (const [x, y] of territoryHexes(tw.x, tw.y, st.types.tower.territory)) {
+      if (terr.has(key(x, y))) return true
+      const [q, r] = toAx(x, y)
+      for (const [dq, dr] of EDGE_DIRS) if (terr.has(key(...fromAx(q + dq, r + dr)))) return true
+    }
+    return false
+  }
   let pending = S.structures.filter((s) => s.type === 'tower')
   let progress = true
   while (progress) {
     progress = false
-    pending = pending.filter((t) => {
-      if (terr.has(key(t.x, t.y))) { addTerr(t); progress = true; return false }
+    pending = pending.filter((tw) => {
+      if (terr.size && touches(tw)) { addTerr(tw); progress = true; return false }
       return true
     })
   }
@@ -309,8 +318,8 @@ function drawScene(g, w, h, c, opts = {}) {
 
   const wx0 = c.x - w / 2 / c.z, wx1 = c.x + w / 2 / c.z
   const wy0 = c.y - h / 2 / c.z, wy1 = c.y + h / 2 / c.z
-  const r0 = Math.max(0, Math.floor(wy0 / 1.5) - 1), r1 = Math.min(H - 1, Math.ceil(wy1 / 1.5) + 1)
-  const c0 = Math.max(0, Math.floor(wx0 / SQRT3) - 1), c1 = Math.min(W - 1, Math.ceil(wx1 / SQRT3) + 1)
+  const r0 = Math.max(0, Math.floor(wy0 / SQRT3) - 1), r1 = Math.min(H - 1, Math.ceil(wy1 / SQRT3) + 1)
+  const c0 = Math.max(0, Math.floor(wx0 / 1.5) - 1), c1 = Math.min(W - 1, Math.ceil(wx1 / 1.5) + 1)
   const rad = c.z * (c.z >= 7 ? 0.92 : 1.0)
 
   // Alap hexek, terület, akadályok — színenként egy útvonal (gyors).
@@ -365,7 +374,7 @@ function drawScene(g, w, h, c, opts = {}) {
   // Térkép széle
   g.lineWidth = 2
   g.strokeStyle = '#55665a'
-  g.strokeRect(sx(-SQRT3 / 2), sy(-1), (W + 0.5) * SQRT3 * c.z, (1.5 * H + 0.5) * c.z)
+  g.strokeRect(sx(-1), sy(-SQRT3 / 2), (1.5 * W + 0.5) * c.z, (H + 0.5) * SQRT3 * c.z)
 
   // Keresési találatok kiemelése (gyűrű, hogy kis nagyításnál is látszódjon)
   for (const id of searchIds) {
@@ -439,7 +448,7 @@ function contentBounds(margin = 3) {
   for (const k of D.terr) add(...unkey(k))
   for (const it of allItems()) for (const h of D.fp.get(it.id) || []) add(...h)
   if (minX === Infinity) { add(0, 0); add(S.settings.mapWidth - 1, S.settings.mapHeight - 1) }
-  return { minX: minX - margin * SQRT3, maxX: maxX + margin * SQRT3, minY: minY - margin * 1.5, maxY: maxY + margin * 1.5 }
+  return { minX: minX - margin * 1.5, maxX: maxX + margin * 1.5, minY: minY - margin * SQRT3, maxY: maxY + margin * SQRT3 }
 }
 function fitView() {
   const b = contentBounds()
@@ -961,8 +970,18 @@ function normalize(s) {
   for (const t of Object.keys(TYPES)) st.types[t] = { ...def.types[t], ...((s.settings || {}).types || {})[t] }
   let obstacles = s.obstacles || {}
   if (Array.isArray(obstacles)) obstacles = Object.fromEntries(obstacles.map((k) => [k, 'terrain']))
+  // 2-es verzió: hegyes tetejű, sorokba eltolt rács volt. Tükrözés az átlóra pontosan
+  // átviszi a lapos tetejű, oszlopokba eltolt rácsra, a szomszédságok megmaradnak.
+  const old = s.structures && (s.version || 1) < 3
+  if (old) {
+    const sw = (o) => { if (o.x != null && o.y != null) [o.x, o.y] = [o.y, o.x] }
+    ;(s.structures || []).forEach(sw)
+    ;(s.players || []).forEach(sw)
+    obstacles = Object.fromEntries(Object.entries(obstacles).map(([k, v]) => { const [x, y] = unkey(k); return [key(y, x), v] }))
+    if (st.mapWidth !== st.mapHeight) [st.mapWidth, st.mapHeight] = [st.mapHeight, st.mapWidth]
+  }
   return {
-    version: 2,
+    version: 3,
     title: s.title || '',
     updated: s.updated || null,
     settings: st,
