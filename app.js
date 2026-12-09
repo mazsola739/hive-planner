@@ -13,8 +13,8 @@ const $$ = (s) => [...document.querySelectorAll(s)]
 // inside: csak a lefedett területen belül állhat
 // label / short: fordítási kulcsok (i18n.js)
 const TYPES = {
-  hq: { label: 'hq', short: 'hq', color: '#e8b84a', source: true, single: true, footprint: 2, territory: 12 },
-  tower: { label: 'tower', short: 'towerShort', color: '#b49be8', source: true, footprint: 0, territory: 6 },
+  hq: { label: 'hq', short: 'hq', color: '#e8b84a', source: true, single: true, footprint: 2, territory: 11 },
+  tower: { label: 'tower', short: 'towerShort', color: '#b49be8', source: true, footprint: 0, territory: 5 },
   drop: { label: 'drop', short: 'dropShort', color: '#5bb7dc', inside: true, footprint: 1, territory: 0 },
   statue: { label: 'statue', short: 'statue', color: '#f0a6c8', inside: true, single: true, footprint: 1, territory: 0 },
   mine: { label: 'mine', short: 'mineShort', color: '#d9853b', inside: true, single: true, footprint: 2, territory: 0 },
@@ -70,8 +70,14 @@ function disc(x, y, R) {
 }
 function territoryHexes(x, y, R) {
   if (S.settings.territoryShape !== 'square') return disc(x, y, R)
+  // Négyzet, mint a játékban: R oszlop jobbra-balra, függőlegesen R - ½ hexnyi távolság.
+  // Pl. R = 5 (tower): 11 oszlop, felváltva 9 és 10 hex magas, összesen 105 hex.
   const out = []
-  for (let dy = -R; dy <= R; dy++) for (let dx = -R; dx <= R; dx++) out.push([x + dx, y + dy])
+  const cy = y + 0.5 * (x & 1), h = Math.max(0, R - 0.5)
+  for (let dx = -R; dx <= R; dx++) {
+    const x2 = x + dx, off = 0.5 * (x2 & 1)
+    for (let y2 = Math.ceil(cy - h - off); y2 <= Math.floor(cy + h - off); y2++) out.push([x2, y2])
+  }
   return out
 }
 const inB = (x, y) => x >= 0 && y >= 0 && x < S.settings.mapWidth && y < S.settings.mapHeight
@@ -980,8 +986,13 @@ function normalize(s) {
     obstacles = Object.fromEntries(Object.entries(obstacles).map(([k, v]) => { const [x, y] = unkey(k); return [key(y, x), v] }))
     if (st.mapWidth !== st.mapHeight) [st.mapWidth, st.mapHeight] = [st.mapHeight, st.mapWidth]
   }
+  // 4-es verzió: a régi, becsült területek helyett a játékból lemértek (HQ 11, tower 5)
+  if ((s.version || 1) < 4) {
+    if (st.types.hq.territory === 12) st.types.hq.territory = 11
+    if (st.types.tower.territory === 6) st.types.tower.territory = 5
+  }
   return {
-    version: 3,
+    version: 4,
     title: s.title || '',
     updated: s.updated || null,
     settings: st,
