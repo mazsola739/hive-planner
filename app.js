@@ -271,19 +271,11 @@ function autoArrange(withDrops) {
     }
   }
   if (rect) best = rect.cells.sort((a, b) => a.e - b.e).slice(0, need)
-  // 2. Ha nincs ilyen blokk: rácspontok a HQ körül.
+  // 2. Ha nincs ilyen blokk: a rács (egyenes, párhuzamos oszlopok) összes pontja a HQ körül.
+  //    Rácson kívülre soha nem rakunk; aki nem fér el, kimarad (több tower kell).
   if (best.length < need) for (let ox = 0; ox < minD; ox++) for (let oy = 0; oy < minD; oy++) {
     const res = pick([cands.filter((c) => md(c.x - ox) === 0 && md(c.y - oy) === 0)])
     if (better(res, best)) best = res
-  }
-  // 3. Ha a tiszta rácsba sem fér be mindenki, a maradék helyeket szabadon keressük.
-  if (best.length < need) {
-    const loose = pick([cands])
-    for (let ox = 0; ox < minD; ox++) for (let oy = 0; oy < minD; oy++) {
-      const res = pick([cands.filter((c) => md(c.x - ox) === 0 && md(c.y - oy) === 0), cands])
-      if (better(res, best)) best = res
-    }
-    if (better(loose, best)) best = loose
   }
   best.sort((a, b) => a.d - b.d || a.e - b.e)
 
