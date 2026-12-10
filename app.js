@@ -231,8 +231,9 @@ function autoHive() {
   S.structures = S.structures.filter((s) => s.type !== 'drop' && s.type !== 'tower')
   for (const p of S.players) p.x = p.y = null
   const actives = S.players.filter((p) => !p.inactive).sort((a, b) => (b.power || 0) - (a.power || 0))
-  const inactives = S.players.filter((p) => p.inactive).sort((a, b) => (b.power || 0) - (a.power || 0))
-  const total = actives.length + inactives.length
+  // Az inaktívak nem kerülnek a térképre (a listában megmaradnak).
+  const skipped = S.players.length - actives.length
+  const total = actives.length
 
   // Ami a helyén marad (szobor, bánya, akadályok): oda nem építünk.
   const fixed = new Set(Object.keys(S.obstacles))
@@ -398,13 +399,9 @@ function autoHive() {
     const [c] = free.splice(bi, 1)
     p.x = c.x; p.y = c.y; placed++
   }
-  for (const p of inactives) {
-    if (!free.length) break
-    const c = free.shift()
-    p.x = c.x; p.y = c.y; placed++
-  }
   changed()
   let msg = t('placedSummary', { p: placed, n: total }) + t('placedDrops', { d: dropList.length, n: nDrops })
+  if (skipped) msg += '\n' + t('inactiveSkipped', { c: skipped })
   if (placed < total) msg += '\n' + t('notFit')
   toast(msg)
 }
