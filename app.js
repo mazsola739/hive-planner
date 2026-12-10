@@ -25,6 +25,8 @@ const OBSTACLES = {
   foreign: { label: 'foreign', color: '#7a4a5e' },
 }
 const CITY_COLOR = '#8fd46e'
+const CITY_SHADES = ['#8fd46e', '#6fbf55', '#b0e58c']
+const INACTIVE_SHADES = ['#a7a2bd', '#8f89a8', '#c0bcd2']
 const INVALID_COLOR = '#e0564f'
 const INACTIVE_COLOR = '#a7a2bd'
 // Minden tower saját színt kap (sorrend szerint), a területe halványan ezzel színeződik
@@ -120,11 +122,16 @@ function itemColor(it) {
     const i = S.structures.filter((s) => s.type === 'tower').indexOf(it)
     return TOWER_COLORS[Math.max(0, i) % TOWER_COLORS.length]
   }
-  return it.type ? TYPES[it.type].color : it.inactive ? INACTIVE_COLOR : CITY_COLOR
+  if (it.type) return TYPES[it.type].color
+  // A rácsban szomszédos házak más-más árnyalatot kapnak, így jobban elválnak
+  const i = ((Math.round(it.x / 3) + 2 * Math.round(it.y / 3)) % 3 + 3) % 3
+  return (it.inactive ? INACTIVE_SHADES : CITY_SHADES)[i]
 }
 const allItems = () => [...S.structures, ...S.players.filter(isPlaced)]
 // Láthatóság típusonként (csak a megjelenítést érinti, az adatot nem)
-const LAYERS = ['hq', 'tower', 'drop', 'city', 'statue', 'mine', 'obstacles']
+const LAYERS = ['hq', 'tower', 'drop', 'city', 'statue', 'mine', 'obstacles', 'labels']
+const ICONS = { city: '🏠', hq: '🏰', tower: '🗼', drop: '📦', statue: '🗿', mine: '⛏️' }
+let showIcons = localStorage.getItem('hive-icons') === '1'
 let hiddenLayers = new Set(JSON.parse(localStorage.getItem('hive-hidden') || '[]'))
 const layerOf = (it) => it.type || 'city'
 const shownItems = () => allItems().filter((it) => !hiddenLayers.has(layerOf(it)))
@@ -205,42 +212,41 @@ function recompute() {
 }
 
 // ---------- Automatikus elrendezés ----------
-// Teljes építés (alap): 1) a drop pointok (egymás alatt, 3 sornyira), 2) köréjük az aktív
-// játékosok házai egyenes oszloprácsban, minden irányban egyenletesen, a legerősebbek a
-// DP-hez legközelebb, 3) a HQ (és mellette a szobor) az egyik oldalra, a DP-k magasságának
-// közepére, 4) a towerek a házak közti kis lukakba, amíg minden le nincs fedve.
-// Az inaktívak nem kerülnek fel.
-function autoHive(opts = {}) {
+// Teljes építés:
+// 1) a 2 drop point (egymás alatt, 3 sornyira; ha már van, a helyén marad),
+// 2) köréjük az összes játékos egyenes oszloprácsban, minden irányban egyenletesen:
+//    az aktívak power szerint a DP-hez legközelebb, az inaktívak a külső helyekre,
+// 3) a HQ az egyik (bal) oldalra, közvetlenül a házak mellé, a két DP-től egyforma távolságra,
+// 4) ha a lefedettség kell, towerek egyenletes rácsban a házak közti lukakba, minimális átfedéssel.
+// A szoborhoz, bányához és az akadályokhoz nem nyúl, azokat kikerüli.
+function autoHive() {
   const st = S.settings
   const hq = S.structures.find((s) => s.type === 'hq')
-  if (!hq) return opts.dry ? null : toast(t('needHq'))
-  if (!opts.dry) pushUndo()
+  if (!hq) return toast(t('needHq'))
+  pushUndo()
   const R = Math.max(st.cityFootprint, st.types.drop.footprint)
   const step = 2 * R + 1 + st.cityGap
   const nDrops = Math.max(1, st.dropCount | 0)
   const oldDrops = S.structures.filter((s) => s.type === 'drop')
   S.structures = S.structures.filter((s) => s.type !== 'drop' && s.type !== 'tower')
   for (const p of S.players) p.x = p.y = null
-  const statue = S.structures.find((s) => s.type === 'statue')
   const actives = S.players.filter((p) => !p.inactive).sort((a, b) => (b.power || 0) - (a.power || 0))
-  // Az inaktívak nem kerülnek fel (a listában megmaradnak).
-  const skipped = S.players.filter((p) => p.inactive).length
-  const inactives = []
+  const inactives = S.players.filter((p) => p.inactive).sort((a, b) => (b.power || 0) - (a.power || 0))
+  const total = actives.length + inactives.length
 
-  // Ami a helyén marad (akadályok, bánya): oda nem építünk.
+  // Ami a helyén marad (szobor, bánya, akadályok): oda nem építünk.
   const fixed = new Set(Object.keys(S.obstacles))
-  for (const s of S.structures) if (s !== hq && s !== statue) for (const [a, b] of disc(s.x, s.y, st.types[s.type].footprint)) fixed.add(key(a, b))
-  const hqR = st.types.hq.footprint, stR = statue ? st.types.statue.footprint : 0
+  for (const s of S.structures) if (s !== hq) for (const [a, b] of disc(s.x, s.y, st.types[s.type].footprint)) fixed.add(key(a, b))
+  const hqR = st.types.hq.footprint
   const world = (x, y, x2, y2) => { const [a, b] = hexToWorld(x, y), [c, d] = hexToWorld(x2, y2); return Math.hypot(a - c, b - d) }
+  const md = (v) => ((v % step) + step) % step
 
   const layout = (ax, ay) => {
-    // 1. Drop pointok: párban, egy oszlopban; DP 1 lent, DP 2 fölötte 3 sorral. További párok jobbra.
     const dps = []
     for (let i = 0; i < nDrops; i++) dps.push([ax + Math.floor(i / 2) * 4 * step, i % 2 === 0 ? ay : ay - 3 * step])
     const dpKeys = new Set(dps.map(([x, y]) => key(x, y)))
-    // 2. Házak: rácspontok a DP-k körül, a legközelebbiek
-    const md = (v) => ((v % step) + step) % step
-    const span = Math.ceil(Math.sqrt(actives.length + nDrops) * step) + 3 * step
+    if (!dps.every(([x, y]) => disc(x, y, R).every(([a, b]) => inB(a, b) && !fixed.has(key(a, b))))) return { ok: false }
+    const span = Math.ceil(Math.sqrt(total + nDrops) * step) + 3 * step
     const xs = dps.map((d) => d[0]), ys = dps.map((d) => d[1])
     const cands = []
     for (let x = Math.min(...xs) - span; x <= Math.max(...xs) + span; x++) {
@@ -252,95 +258,104 @@ function autoHive(opts = {}) {
       }
     }
     cands.sort((a, b) => a.d - b.d || a.e - b.e)
-    const cells = cands.slice(0, actives.length)
-    // 3. HQ balra, a DP-k magasságának közepén; a szobor közvetlenül mellette.
+    const cells = cands.slice(0, total)
     const occupied = new Set()
     for (const c of [...cells, ...dps.map(([x, y]) => ({ x, y }))]) for (const [a, b] of disc(c.x, c.y, R)) occupied.add(key(a, b))
+    // HQ: a DP-k magasságának közepén, balra, az első szabad helyen (közvetlenül a házak mellett)
     const hy = Math.round(ys.reduce((s, v) => s + v, 0) / ys.length)
-    const okFp = (x, y, r) => disc(x, y, r).every(([a, b]) => inB(a, b) && !occupied.has(key(a, b)) && !fixed.has(key(a, b)))
     let hx = null
     for (let x = Math.min(...xs); x >= hqR; x--) {
-      if (okFp(x, hy, hqR) && (!statue || okFp(x + hqR + stR + 1, hy, stR))) { hx = x; break }
+      if (disc(x, hy, hqR).every(([a, b]) => inB(a, b) && !occupied.has(key(a, b)) && !fixed.has(key(a, b)))) { hx = x; break }
     }
-    // 5. Inaktívak a HQ másik (bal) oldalára, a HQ-hoz legközelebbi rácspontokra.
-    const inCells = []
-    if (hx !== null && inactives.length) {
-      const occ2 = new Set(occupied)
-      for (const [a, b] of disc(hx, hy, hqR)) occ2.add(key(a, b))
-      if (statue) for (const [a, b] of disc(hx + hqR + stR + 1, hy, stR)) occ2.add(key(a, b))
-      const span2 = Math.ceil(Math.sqrt(inactives.length) * step) + 3 * step
-      const c2 = []
-      for (let x = hx - 1; x >= Math.max(0, hx - span2 - step); x--) {
-        if (md(x - ax)) continue
-        for (let y = hy - span2; y <= hy + span2; y++) {
-          if (md(y - ay)) continue
-          if (!disc(x, y, R).every(([a, b]) => inB(a, b) && !occ2.has(key(a, b)) && !fixed.has(key(a, b)))) continue
-          c2.push({ x, y, d: hexDist(x, y, hx, hy), e: world(x, y, hx, hy) })
-        }
-      }
-      c2.sort((a, b) => a.d - b.d || a.e - b.e)
-      inCells.push(...c2.slice(0, inactives.length))
-    }
-    return { dps, cells, inCells, hx, hy, ok: cells.length === actives.length && hx !== null && inCells.length === inactives.length }
+    return { dps, cells, occupied, hx, hy, ok: cells.length === total && hx !== null }
   }
   let ax = oldDrops[0]?.x ?? Math.round(st.mapWidth / 2), ay = oldDrops[0]?.y ?? Math.round(st.mapHeight / 2)
   let L = layout(ax, ay)
   for (let tries = 0; !L.ok && tries < 30; tries++) { ax += step; L = layout(ax, ay) }
-  if (L.hx === null) { if (opts.dry) return null; undo(); return toast(t('notFit')) }
+  if (!L.ok) { undo(); return toast(t('notFit')) }
   hq.x = L.hx; hq.y = L.hy
-  if (statue) { statue.x = L.hx + hqR + stR + 1; statue.y = L.hy }
-  recompute()
 
-  // 4. Towerek a házak közti lukakba (ahol legalább 3 ház széle találkozik).
-  const needed = new Set()
-  for (const c of [...L.cells, ...L.inCells, ...L.dps.map(([x, y]) => ({ x, y }))]) for (const [a, b] of disc(c.x, c.y, R)) needed.add(key(a, b))
+  // Towerek: egyenletes rács (11 oszlop × 9 sor, ekkora egy tower területe), minden rácspont
+  // a legközelebbi lukba csúszik; a legkevesebb towert és legkisebb átfedést adó rácsot választjuk.
   const T = st.types.tower.territory
-  const terr = new Set(D.terr)
-  const touch = new Set()
-  const addTouch = (k) => { const [a, b] = unkey(k); for (const [c, d] of disc(a, b, 1)) touch.add(key(c, d)) }
-  terr.forEach(addTouch)
-  const unc = new Set([...needed].filter((k) => !terr.has(k)))
-  const holes = []
-  const nx = [...needed].map(unkey)
-  for (let x = Math.min(...nx.map((h) => h[0])) - 1; x <= Math.max(...nx.map((h) => h[0])) + 1; x++)
-    for (let y = Math.min(...nx.map((h) => h[1])) - 1; y <= Math.max(...nx.map((h) => h[1])) + 1; y++) {
-      const k = key(x, y)
-      if (!inB(x, y) || needed.has(k) || fixed.has(k) || D.occ.has(k)) continue
-      if (disc(x, y, 1).filter(([a, b]) => needed.has(key(a, b))).length >= 3) holes.push([x, y])
+  const hqTerr = new Set(territoryHexes(hq.x, hq.y, st.types.hq.territory).filter(([x, y]) => inB(x, y)).map(([x, y]) => key(x, y)))
+  const needed = [...L.occupied].filter((k) => !hqTerr.has(k))
+  const hqFp = new Set(disc(hq.x, hq.y, hqR).map(([x, y]) => key(x, y)))
+  const isHole = (x, y) => { const k = key(x, y); return inB(x, y) && !L.occupied.has(k) && !fixed.has(k) && !hqFp.has(k) }
+  const nb = needed.map(unkey)
+  const bx0 = Math.min(...nb.map((h) => h[0])), bx1 = Math.max(...nb.map((h) => h[0]))
+  const by0 = Math.min(...nb.map((h) => h[1])), by1 = Math.max(...nb.map((h) => h[1]))
+  const areaOf = new Map()
+  const area = (x, y) => { const k = key(x, y); if (!areaOf.has(k)) areaOf.set(k, territoryHexes(x, y, T).filter(([a, b]) => inB(a, b)).map(([a, b]) => key(a, b))); return areaOf.get(k) }
+  const neededSet = new Set(needed)
+  const snap = (x, y) => {
+    let best = null, bd = Infinity
+    for (let r = 0; r <= 2 && !best; r++) for (const [a, b] of disc(x, y, r)) {
+      if (!isHole(a, b)) continue
+      const d = world(a, b, x, y)
+      if (d < bd) { bd = d; best = [a, b] }
     }
-  const used = new Set()
-  while (unc.size) {
-    let best = null, bg = 0
-    for (const [x, y] of holes) {
-      if (used.has(key(x, y))) continue
-      const area = territoryHexes(x, y, T)
-      let gain = 0
-      for (const [a, b] of area) if (unc.has(key(a, b))) gain++
-      if (gain < bg || gain === 0) continue
-      if (gain === bg && best && hexDist(x, y, hq.x, hq.y) >= hexDist(best[0], best[1], hq.x, hq.y)) continue
-      if (!area.some(([a, b]) => touch.has(key(a, b)))) continue
-      bg = gain; best = [x, y, area]
+    return best
+  }
+  // Érvényes-e: minden tower területe érintse a HQ-tól induló láncot
+  const chainOk = (towers) => {
+    const valid = new Set(hqTerr), touch = new Set()
+    const addT = (k) => { const [a, b] = unkey(k); for (const [c, d] of disc(a, b, 1)) touch.add(key(c, d)) }
+    valid.forEach(addT)
+    let rest = [...towers], grew = true
+    while (rest.length && grew) {
+      grew = false
+      rest = rest.filter(([x, y]) => {
+        const ar = area(x, y)
+        if (!ar.some((k) => touch.has(k))) return true
+        for (const k of ar) { valid.add(k); addT(k) }
+        grew = true
+        return false
+      })
     }
-    if (!best) break
-    const [x, y, area] = best
-    used.add(key(x, y))
-    S.structures.push({ id: uid(), type: 'tower', x, y })
-    for (const [a, b] of area) { const k = key(a, b); if (!inB(a, b)) continue; terr.add(k); addTouch(k); unc.delete(k) }
+    return rest.length === 0
   }
-  // Fölösleges towerek ki (ha nélkülük is minden le van fedve és a lánc ép).
-  const coveredAll = () => { recompute(); return D.invalid.size === 0 && [...needed].every((k) => D.terr.has(k)) }
-  for (const tw of S.structures.filter((s) => s.type === 'tower').reverse()) {
-    S.structures = S.structures.filter((s) => s !== tw)
-    if (!coveredAll()) S.structures.push(tw)
+  const evaluate = (towers) => {
+    const cov = new Set(hqTerr)
+    let sum = 0
+    for (const [x, y] of towers) { const ar = area(x, y); sum += ar.length; ar.forEach((k) => cov.add(k)) }
+    const unc = needed.filter((k) => !cov.has(k)).length
+    return { unc, overlap: sum + hqTerr.size - cov.size }
   }
-  recompute()
-
-  // Drop pointok és játékosok: a legerősebb választ először, a saját DP-jéhez legközelebbi helyet.
+  let best = null
+  for (const [sx, sy] of [[11, 9], [11, 8], [10, 9], [10, 8]]) {
+    for (let ox = 0; ox < sx; ox++) for (let oy = 0; oy < sy; oy++) {
+      const towers = []
+      const used = new Set()
+      let fail = false
+      for (let x = bx0 - T + ox; x <= bx1 + T; x += sx) {
+        for (let y = by0 - T + oy; y <= by1 + T; y += sy) {
+          // csak ahol kell lefedni valamit, amit a HQ nem fed
+          if (!area(x, y).some((k) => neededSet.has(k) && !hqTerr.has(k))) continue
+          const h = snap(x, y)
+          if (!h) { fail = true; continue }
+          const k = key(...h)
+          if (!used.has(k)) { used.add(k); towers.push(h) }
+        }
+      }
+      // Fölösleges towerek ki (amelyik nem fed le semmit, amit más ne fedne)
+      for (let i = towers.length - 1; i >= 0; i--) {
+        const without = towers.filter((_, j) => j !== i)
+        if (evaluate(without).unc === 0 && chainOk(without)) towers.splice(i, 1)
+      }
+      const ev = evaluate(towers)
+      if (ev.unc || !chainOk(towers)) continue
+      const score = towers.length * 10000 + ev.overlap + (fail ? 1 : 0)
+      if (!best || score < best.score) best = { score, towers }
+    }
+  }
+  for (const [x, y] of best ? best.towers : []) S.structures.push({ id: uid(), type: 'tower', x, y })
   for (const [x, y] of L.dps) S.structures.push({ id: uid(), type: 'drop', x, y })
   recompute()
+
+  // Játékosok: az aktívak power szerint a saját DP-jükhöz legközelebbi helyre, az inaktívak a maradékra.
   const dropList = S.structures.filter((s) => s.type === 'drop')
-  const okCell = (c) => disc(c.x, c.y, R).every(([a, b]) => D.terr.has(key(a, b)) && !D.occ.has(key(a, b)))
-  const free = L.cells.filter(okCell)
+  const free = L.cells.filter((c) => disc(c.x, c.y, R).every(([a, b]) => !D.occ.has(key(a, b))))
   let placed = 0
   for (const p of actives) {
     if (!free.length) break
@@ -352,32 +367,15 @@ function autoHive(opts = {}) {
     const [c] = free.splice(bi, 1)
     p.x = c.x; p.y = c.y; placed++
   }
-  // Inaktívak: power szerint, a HQ-hoz legközelebbi helyre.
-  const freeIn = L.inCells.filter(okCell)
   for (const p of inactives) {
-    if (!freeIn.length) break
-    const c = freeIn.shift()
+    if (!free.length) break
+    const c = free.shift()
     p.x = c.x; p.y = c.y; placed++
   }
-  if (opts.dry) {
-    const xs = [], ys = []
-    for (const it of allItems()) { xs.push(it.x); ys.push(it.y) }
-    return { w: Math.max(...xs) - Math.min(...xs) + 1, h: Math.max(...ys) - Math.min(...ys) + 1, towers: S.structures.filter((s) => s.type === 'tower').length }
-  }
   changed()
-  let msg = t('placedSummary', { p: placed, n: actives.length }) + t('placedDrops', { d: dropList.length, n: nDrops })
-  if (skipped) msg += '\n' + t('inactiveSkipped', { c: skipped })
-  if (placed < actives.length) msg += '\n' + t('notFit')
+  let msg = t('placedSummary', { p: placed, n: total }) + t('placedDrops', { d: dropList.length, n: nDrops })
+  if (!best) msg += '\n' + t('notFit')
   toast(msg)
-}
-
-// Helyigény: próbaképp felépíti a hive-ot (mentés nélkül), és megmondja, mekkora hely kell.
-function hiveSize() {
-  const saved = JSON.stringify(S)
-  let r = null
-  try { r = autoHive({ dry: true }) } finally { S = normalize(JSON.parse(saved)); recompute(); render() }
-  if (!r) return toast(t('needHq'))
-  toast(t('sizeNeed', { w: r.w, h: r.h, t: r.towers }))
 }
 
 function autoArrange(withDrops) {
@@ -761,12 +759,22 @@ function drawScene(g, w, h, c, opts = {}) {
     for (const it of shownItems()) {
       const [px, py] = toScreen(it.x, it.y)
       if (!visible(px, py)) continue
+      if (showIcons) {
+        const ic = ICONS[it.type || 'city']
+        const isz = Math.max(10, Math.min(28, c.z * (it.type === 'hq' ? 2.6 : it.type === 'tower' ? 1.1 : 1.5)))
+        g.font = `${isz}px "Segoe UI Emoji", "Apple Color Emoji", sans-serif`
+        g.fillText(ic, px, py - (hiddenLayers.has('labels') ? 0 : isz * 0.45))
+        g.font = `600 ${fs}px system-ui, Segoe UI, sans-serif`
+        if (hiddenLayers.has('labels')) continue
+      }
+      if (hiddenLayers.has('labels') && !it.type) continue
       const text = itemLabel(it)
       const tw = g.measureText(text).width + 10
       g.fillStyle = 'rgba(12, 16, 13, 0.82)'
-      g.fillRect(px - tw / 2, py - fs * 0.75, tw, fs * 1.5)
+      const ly = showIcons ? py + fs * 0.9 : py
+      g.fillRect(px - tw / 2, ly - fs * 0.75, tw, fs * 1.5)
       g.fillStyle = D.invalid.has(it.id) ? '#ffb3ad' : '#ffffff'
-      g.fillText(text, px, py + 1)
+      g.fillText(text, px, ly + 1)
     }
   }
 
@@ -1148,8 +1156,6 @@ $('#findHq').onclick = () => {
 }
 
 $('#autoAll').onclick = () => autoArrange(true)
-$('#autoPlayers').onclick = () => autoArrange(false)
-$('#hiveSize').onclick = () => hiveSize()
 $('#undo').onclick = undo
 
 function addPlayerFromForm() {
@@ -1195,7 +1201,6 @@ $('#bulkApply').onclick = () => {
 // Beállítások
 function syncSettingsInputs() {
   $('#setTitle').value = S.title || ''
-  $('#dropCount').value = S.settings.dropCount
   $('#shape').value = S.settings.territoryShape
   $$('[data-set]').forEach((i) => { i.value = S.settings[i.dataset.set] })
   $$('[data-type]').forEach((i) => { i.value = S.settings.types[i.dataset.type][i.dataset.field] })
@@ -1207,7 +1212,6 @@ const numInput = (el, fn) => el.addEventListener('change', () => {
 })
 $$('[data-set]').forEach((el) => numInput(el, (v) => { S.settings[el.dataset.set] = v }))
 $$('[data-type]').forEach((el) => numInput(el, (v) => { S.settings.types[el.dataset.type][el.dataset.field] = v }))
-numInput($('#dropCount'), (v) => { S.settings.dropCount = v })
 $('#shape').addEventListener('change', (e) => { pushUndo(); S.settings.territoryShape = e.target.value; changed() })
 $('#setTitle').addEventListener('change', (e) => { pushUndo(); S.title = e.target.value.trim(); changed() })
 $('#clearPlacement').onclick = () => {
@@ -1298,11 +1302,12 @@ syncMapToggles()
 
 // Láthatóság-panel: típusonként ki/be (pl. csak a towerek)
 function renderLayers() {
-  const label = (l) => (l === 'city' ? t('city') : l === 'obstacles' ? t('layerObstacles') : t(TYPES[l].label))
-  const color = (l) => (l === 'city' ? CITY_COLOR : l === 'obstacles' ? OBSTACLES.terrain.color : TYPES[l].color)
+  const label = (l) => (l === 'city' ? t('city') : l === 'obstacles' ? t('layerObstacles') : l === 'labels' ? t('layerNames') : t(TYPES[l].label))
+  const color = (l) => (l === 'city' ? CITY_COLOR : l === 'obstacles' ? OBSTACLES.terrain.color : l === 'labels' ? '#ffffff' : TYPES[l].color)
   $('#layers').innerHTML = `<b>${esc(t('layers'))}</b>` + LAYERS.map((l) => `
     <label class="check"><input type="checkbox" data-layer="${l}"${hiddenLayers.has(l) ? '' : ' checked'}>
       <i class="dot" style="background:${color(l)}"></i>${esc(label(l))}</label>`).join('') +
+    `<label class="check"><input type="checkbox" id="layerIcons"${showIcons ? ' checked' : ''}> 🏠 ${esc(t('layerIcons'))}</label>` +
     `<div class="btns"><button data-only="tower">${esc(t('onlyTowers'))}</button><button data-only="">${esc(t('showAll'))}</button></div>`
   $('#toggleLayers').classList.toggle('on', hiddenLayers.size > 0)
 }
@@ -1313,6 +1318,7 @@ function setHidden(next) {
 }
 $('#toggleLayers').onclick = () => { $('#layers').hidden = !$('#layers').hidden; renderLayers() }
 $('#layers').addEventListener('change', (e) => {
+  if (e.target.id === 'layerIcons') { showIcons = e.target.checked; localStorage.setItem('hive-icons', showIcons ? '1' : '0'); render(); return }
   const l = e.target.dataset.layer
   if (!l) return
   const next = new Set(hiddenLayers)
@@ -1322,9 +1328,57 @@ $('#layers').addEventListener('change', (e) => {
 $('#layers').addEventListener('click', (e) => {
   const b = e.target.closest('[data-only]')
   if (!b) return
-  setHidden(new Set(b.dataset.only ? LAYERS.filter((l) => l !== b.dataset.only) : []))
+  setHidden(new Set(b.dataset.only ? LAYERS.filter((l) => l !== b.dataset.only && l !== 'labels') : []))
 })
 renderLayers()
+
+// ---------- Játékoslista-ablak: név, power, DP, aktív egyesével ----------
+function renderPlayerTable() {
+  const rows = [...S.players].sort((a, b) => (a.inactive ? 1 : 0) - (b.inactive ? 1 : 0) || (b.power || 0) - (a.power || 0))
+  $('#ptCount').textContent = `${S.players.filter((p) => !p.inactive).length} ${t('active').toLowerCase()} / ${S.players.length}`
+  $('#ptBody').innerHTML = rows.map((p, i) => `
+    <tr data-id="${p.id}" class="${p.inactive ? 'off' : ''}">
+      <td class="muted">${i + 1}</td>
+      <td><input class="pt-name" value="${esc(p.name)}"></td>
+      <td><input class="pt-power" value="${esc(fmtPower(p.power))}" placeholder="12.5M"></td>
+      <td><select class="pt-dp">${dpOptions(p.dp || 0)}</select></td>
+      <td class="c"><input type="checkbox" class="pt-act"${p.inactive ? '' : ' checked'}></td>
+      <td class="muted">${isPlaced(p) ? p.x + ':' + p.y : esc(t('noPlace'))}</td>
+      <td><button class="pt-del" title="${esc(t('remove'))}">✕</button></td>
+    </tr>`).join('')
+}
+$('#openPlayerTable').onclick = () => { $('#ptModal').hidden = false; renderPlayerTable() }
+$('#ptClose').onclick = () => { $('#ptModal').hidden = true }
+$('#ptModal').addEventListener('click', (e) => { if (e.target.id === 'ptModal') $('#ptModal').hidden = true })
+$('#ptBody').addEventListener('change', (e) => {
+  const tr = e.target.closest('tr')
+  const p = tr && S.players.find((p) => p.id === tr.dataset.id)
+  if (!p) return
+  pushUndo()
+  const c = e.target.classList
+  if (c.contains('pt-name') && e.target.value.trim()) p.name = e.target.value.trim()
+  if (c.contains('pt-power')) p.power = parsePower(e.target.value)
+  if (c.contains('pt-dp')) p.dp = Number(e.target.value) | 0
+  if (c.contains('pt-act')) p.inactive = !e.target.checked
+  changed()
+  if (c.contains('pt-act') || c.contains('pt-power')) renderPlayerTable()
+})
+$('#ptBody').addEventListener('click', (e) => {
+  if (!e.target.closest('.pt-del')) return
+  const p = S.players.find((p) => p.id === e.target.closest('tr').dataset.id)
+  if (!p || !confirm(t('confirmDelete', { n: p.name }))) return
+  pushUndo()
+  S.players = S.players.filter((x) => x !== p)
+  changed()
+  renderPlayerTable()
+})
+$('#ptAdd').onclick = () => {
+  pushUndo()
+  S.players.push({ id: uid(), name: t('name') + ' ' + (S.players.length + 1), power: 0, dp: 0, inactive: false, x: null, y: null })
+  changed()
+  renderPlayerTable()
+  $('#ptBody').querySelector('tr:last-child .pt-name')?.focus()
+}
 
 // ---------- Elnevezett mentések ----------
 let saves = []

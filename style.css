@@ -133,3 +133,19 @@ label.check { display: flex; align-items: center; gap: 6px; margin-top: 6px; cur
 #layers .btns button { flex: 1; font-size: 12px; padding: 4px 6px; }
 #players .lp-dp { font-size: 11px; padding: 1px 2px; max-width: 74px; }
 #players label.act { display: inline-flex; align-items: center; cursor: pointer; }
+button.wide { width: 100%; margin: 4px 0 8px; }
+.modal { position: fixed; inset: 0; background: rgba(0, 0, 0, .6); display: flex; align-items: center; justify-content: center; z-index: 50; }
+.modal[hidden] { display: none; }
+.modal-box { background: #18201b; border: 1px solid #3c4a40; border-radius: 12px; width: min(860px, 95vw); max-height: 90vh; display: flex; flex-direction: column; }
+.modal-box header { display: flex; align-items: center; gap: 10px; padding: 12px 14px; border-bottom: 1px solid #2c372f; }
+.modal-box header b { font-size: 16px; }
+.modal-box header #ptAdd { margin-left: auto; }
+.pt-wrap { overflow: auto; padding: 0 8px 10px; }
+.pt-wrap table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.pt-wrap th { position: sticky; top: 0; background: #18201b; text-align: left; padding: 8px 6px; color: #8fa196; font-weight: 600; }
+.pt-wrap td { padding: 3px 6px; border-top: 1px solid #243028; }
+.pt-wrap td.c { text-align: center; }
+.pt-wrap .pt-name { width: 100%; min-width: 120px; }
+.pt-wrap .pt-power { width: 90px; }
+.pt-wrap tr.off td { opacity: .6; }
+.pt-wrap input[type="checkbox"] { width: 18px; height: 18px; cursor: pointer; }
