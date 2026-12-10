@@ -241,7 +241,14 @@ function autoHive() {
   const world = (x, y, x2, y2) => { const [a, b] = hexToWorld(x, y), [c, d] = hexToWorld(x2, y2); return Math.hypot(a - c, b - d) }
   const md = (v) => ((v % step) + step) % step
 
-  const layout = (ax, ay) => {
+  // A blokk alakja: hexatávolság szerint kerek, vagy téglalap (ami jobban illik a towerek négyzetes területéhez)
+  const SHAPES = [
+    null,
+    (dx, dy) => Math.max(Math.abs(dx), Math.abs(dy)),
+    (dx, dy) => Math.max(Math.abs(dx) / 1.3, Math.abs(dy)),
+    (dx, dy) => Math.max(Math.abs(dx), Math.abs(dy) / 1.3),
+  ]
+  const layout = (ax, ay, shape = null) => {
     const dps = []
     for (let i = 0; i < nDrops; i++) dps.push([ax + Math.floor(i / 2) * 4 * step, i % 2 === 0 ? ay : ay - 3 * step])
     const dpKeys = new Set(dps.map(([x, y]) => key(x, y)))
@@ -254,7 +261,11 @@ function autoHive() {
       for (let y = Math.min(...ys) - span; y <= Math.max(...ys) + span; y++) {
         if (md(y - ay) || dpKeys.has(key(x, y))) continue
         if (!disc(x, y, R).every(([a, b]) => inB(a, b) && !fixed.has(key(a, b)))) continue
-        cands.push({ x, y, d: Math.min(...dps.map(([u, v]) => hexDist(x, y, u, v))), e: Math.min(...dps.map(([u, v]) => world(x, y, u, v))) })
+        const [wx, wy] = hexToWorld(x, y)
+        const d = shape
+          ? Math.round(Math.min(...dps.map(([u, v]) => { const [a, b] = hexToWorld(u, v); return shape(wx - a, wy - b) })) * 100) / 100
+          : Math.min(...dps.map(([u, v]) => hexDist(x, y, u, v)))
+        cands.push({ x, y, d, e: Math.min(...dps.map(([u, v]) => world(x, y, u, v))) })
       }
     }
     cands.sort((a, b) => a.d - b.d || a.e - b.e)
@@ -270,11 +281,28 @@ function autoHive() {
     return { dps, cells, occupied, hx, hy, ok: cells.length === total && hx !== null }
   }
   let ax = oldDrops[0]?.x ?? Math.round(st.mapWidth / 2), ay = oldDrops[0]?.y ?? Math.round(st.mapHeight / 2)
-  let L = layout(ax, ay)
-  for (let tries = 0; !L.ok && tries < 30; tries++) { ax += step; L = layout(ax, ay) }
-  if (!L.ok) { undo(); return toast(t('notFit')) }
+  let L0 = layout(ax, ay)
+  for (let tries = 0; !L0.ok && tries < 30; tries++) { ax += step; L0 = layout(ax, ay) }
+  if (!L0.ok) { undo(); return toast(t('notFit')) }
+
+  // Minden alakra kiszámoljuk a towereket; az nyer, amelyiknek a legkevesebb kell
+  // (egyenlőségnél amelyikben a legtávolabbi ház is közelebb van a DP-hez).
+  let pick = null
+  for (const shape of SHAPES) {
+    const L = shape ? layout(ax, ay, shape) : L0
+    if (!L.ok) continue
+    const towers = planTowers(L)
+    if (!towers) continue
+    const far = Math.max(...L.cells.map((c) => Math.min(...L.dps.map(([u, v]) => hexDist(c.x, c.y, u, v)))))
+    const score = towers.length * 1000 + far
+    if (!pick || score < pick.score) pick = { score, L, towers }
+  }
+  if (!pick) { undo(); return toast(t('notFit')) }
+  const L = pick.L
   hq.x = L.hx; hq.y = L.hy
 
+  function planTowers(L) {
+  const hq = { x: L.hx, y: L.hy }
   // Towerek: egyenletes rács (11 oszlop × 9 sor, ekkora egy tower területe), minden rácspont
   // a legközelebbi lukba csúszik; a legkevesebb towert és legkisebb átfedést adó rácsot választjuk.
   const T = st.types.tower.territory
@@ -349,7 +377,10 @@ function autoHive() {
       if (!best || score < best.score) best = { score, towers }
     }
   }
-  for (const [x, y] of best ? best.towers : []) S.structures.push({ id: uid(), type: 'tower', x, y })
+  return best ? best.towers : null
+  }
+
+  for (const [x, y] of pick.towers) S.structures.push({ id: uid(), type: 'tower', x, y })
   for (const [x, y] of L.dps) S.structures.push({ id: uid(), type: 'drop', x, y })
   recompute()
 
@@ -374,7 +405,7 @@ function autoHive() {
   }
   changed()
   let msg = t('placedSummary', { p: placed, n: total }) + t('placedDrops', { d: dropList.length, n: nDrops })
-  if (!best) msg += '\n' + t('notFit')
+  if (placed < total) msg += '\n' + t('notFit')
   toast(msg)
 }
 
@@ -756,6 +787,8 @@ function drawScene(g, w, h, c, opts = {}) {
     g.font = `600 ${fs}px system-ui, Segoe UI, sans-serif`
     g.textAlign = 'center'
     g.textBaseline = 'middle'
+    const rank = new Map([...S.players].filter((p) => !p.inactive).sort((a, b) => (b.power || 0) - (a.power || 0)).map((p, i) => [p.id, i]))
+    for (const p of S.players) if (p.inactive) rank.set(p.id, Infinity)
     for (const it of shownItems()) {
       const [px, py] = toScreen(it.x, it.y)
       if (!visible(px, py)) continue
@@ -768,6 +801,8 @@ function drawScene(g, w, h, c, opts = {}) {
         if (hiddenLayers.has('labels')) continue
       }
       if (hiddenLayers.has('labels') && !it.type) continue
+      // Távolról csak a legerősebbek neve látszik, közelítve egyre több (a PNG-n mind)
+      if (!it.type && !opts.labels && c.z < 12 && (rank.get(it.id) ?? 0) >= (c.z >= 8 ? 40 : 15)) continue
       const text = itemLabel(it)
       const tw = g.measureText(text).width + 10
       g.fillStyle = 'rgba(12, 16, 13, 0.82)'
@@ -1155,7 +1190,7 @@ $('#findHq').onclick = () => {
   if (hq) { selectedId = hq.id; focusHex(hq.x, hq.y, 10); renderPanel() } else toast(t('noHq'))
 }
 
-$('#autoAll').onclick = () => autoArrange(true)
+$('#autoAll').onclick = () => { toast(t('working')); setTimeout(() => autoArrange(true), 50) }
 $('#undo').onclick = undo
 
 function addPlayerFromForm() {

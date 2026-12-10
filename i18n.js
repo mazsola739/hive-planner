@@ -12,6 +12,7 @@ const LANGS = {
 
 const I18N = {
   hu: {
+    working: 'Számolok… (pár másodperc)',
     viewOnly: "Csak megtekintés — itt nem lehet szerkeszteni.",
     viewOnlyLocal: "Ez csak megtekintés, ezért nem lehet húzni. Szerkesztéshez kattints duplán a <b>start.cmd</b> fájlra a hive-planner mappában; az megnyitja a szerkesztőt (http://localhost:5620).",
     searchPh: 'Játékos keresése…',
@@ -85,6 +86,7 @@ const I18N = {
   },
 
   en: {
+    working: 'Working… (a few seconds)',
     viewOnly: "View only — editing is not possible here.",
     viewOnlyLocal: "This is view-only, so nothing can be dragged. To edit, double-click <b>start.cmd</b> in the hive-planner folder; it opens the editor (http://localhost:5620).",
     searchPh: 'Search player…',
@@ -157,6 +159,7 @@ const I18N = {
   },
 
   es: {
+    working: 'Calculando… (unos segundos)',
     viewOnly: "Solo lectura: aquí no se puede editar.",
     viewOnlyLocal: "Esto es solo lectura, por eso no se puede arrastrar nada. Para editar, haz doble clic en <b>start.cmd</b> en la carpeta hive-planner; se abrirá el editor (http://localhost:5620).",
     searchPh: 'Buscar jugador…',
@@ -229,6 +232,7 @@ const I18N = {
   },
 
   de: {
+    working: 'Rechne… (ein paar Sekunden)',
     viewOnly: "Nur ansehen – hier kann nicht bearbeitet werden.",
     viewOnlyLocal: "Dies ist nur eine Ansicht, daher lässt sich nichts verschieben. Zum Bearbeiten doppelklicke im Ordner hive-planner auf <b>start.cmd</b>; das öffnet den Editor (http://localhost:5620).",
     searchPh: 'Spieler suchen…',
@@ -301,6 +305,7 @@ const I18N = {
   },
 
   tr: {
+    working: 'Hesaplanıyor… (birkaç saniye)',
     viewOnly: "Yalnızca görüntüleme — burada düzenleme yapılamaz.",
     viewOnlyLocal: "Bu yalnızca görüntüleme modu, bu yüzden hiçbir şey sürüklenemez. Düzenlemek için hive-planner klasöründeki <b>start.cmd</b> dosyasına çift tıkla; düzenleyici açılır (http://localhost:5620).",
     searchPh: 'Oyuncu ara…',
@@ -373,6 +378,7 @@ const I18N = {
   },
 
   id: {
+    working: 'Menghitung… (beberapa detik)',
     viewOnly: "Hanya lihat — tidak bisa diedit di sini.",
     viewOnlyLocal: "Ini mode hanya lihat, jadi tidak ada yang bisa digeser. Untuk mengedit, klik dua kali <b>start.cmd</b> di folder hive-planner; editor akan terbuka (http://localhost:5620).",
     searchPh: 'Cari pemain…',
